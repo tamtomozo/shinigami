@@ -2,6 +2,7 @@
 //   核の一文：「魔物から取り返した魂を、落とさずに流転の泉まで連れていく」
 import { TUNE, type MissionDef } from "../config";
 import { generateField, isBlocked, tileOf, type Field, type FieldDef } from "../logic/fields";
+import { buildFlow, waypoint, type BlockedFn, type Flow } from "../logic/pathfind";
 import { addPoints, type SaveData } from "../logic/progress";
 import { stepSoul, type SoulWorld } from "../logic/soulPhysics";
 import { bonusMultiplier, composeTrail, countTiers, scatterCount, sendPoints, TIER_VALUE, type Tier } from "../logic/souls";
@@ -124,6 +125,12 @@ export class Run {
   private pops: Popup[] = [];
   private sending: { items: SendItem[]; t: number; total: number; counter: number; idx: number } | null = null;
   private stolenPool = 0;
+  /** 死神のいるマスまでの歩数の表（死神が別のマスに移ったら作り直す） */
+  private flow: Flow | null = null;
+  /** 道さがしの行き先のマス（死神のいるマス） */
+  private goalT = { tx: -1, ty: -1 };
+  /** 歩く魔物の道さがしで 通れないマス（木・岩・池・泉と、安全地帯の奥） */
+  private readonly enemyBlocked: BlockedFn;
   private spawnT = 0;
   private camX = 0;
   private camY = 0;
@@ -156,6 +163,14 @@ export class Run {
       maxX: (f.w - 1) * TS,
       minY: TS,
       maxY: (f.h - 1) * TS,
+    };
+    // 安全地帯の奥（マスの真ん中が 輪より半マス以上内側）は、道すじに使わない。
+    // 死神が今いるマスだけは、輪のきわでも行き先にする
+    const inner = TUNE.safeRadius - TS / 2;
+    this.enemyBlocked = (tx, ty) => {
+      if (this.solid(tx, ty)) return true;
+      if (tx === this.goalT.tx && ty === this.goalT.ty) return false;
+      return Math.hypot((tx + 0.5) * TS - f.spring.x, (ty + 0.5) * TS - f.spring.y) < inner;
     };
     const s = f.start;
     this.p = {
@@ -601,8 +616,18 @@ export class Run {
     this.enemies.push(e);
   }
 
+  /** 死神が別のマスに移ったら、歩数の表を作り直す */
+  private updateFlow() {
+    const tx = Math.floor(this.pcx / TS);
+    const ty = Math.floor(this.pcy / TS);
+    if (this.flow && this.goalT.tx === tx && this.goalT.ty === ty) return;
+    this.goalT = { tx, ty };
+    this.flow = buildFlow(this.field.w, this.field.h, this.enemyBlocked, tx, ty);
+  }
+
   private updateEnemies(dt: number) {
     const f = this.field;
+    if (this.alive) this.updateFlow();
     const env: EnemyEnv = {
       solid: this.solid,
       bounds: { minX: TS * 2, maxX: (f.w - 2) * TS, minY: TS * 2, maxY: (f.h - 2) * TS },
@@ -613,6 +638,8 @@ export class Run {
       playerGone: !this.alive,
       spring: f.spring,
       safeR: TUNE.safeRadius,
+      route: (x, y, r) =>
+        this.flow ? waypoint(this.flow, this.enemyBlocked, TS, { x, y }, { x: this.pcx, y: this.pcy }, r) : null,
     };
     for (const e of this.enemies) {
       updateEnemy(e, env, dt);

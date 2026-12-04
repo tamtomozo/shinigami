@@ -10,7 +10,7 @@ skillbook と同じ見下ろし画面で、8方向に歩く。
 ```
 npm install      # はじめの1回だけ
 npm run dev      # 作りながら遊ぶ（表示された URL をブラウザで開く）
-npm test         # 魂の数の計算・魂の動き・フィールドの地図・ランク・お店のテスト
+npm test         # 魂の数の計算・魂の動き・フィールドの地図・道さがし・ランク・お店のテスト
 npm run build    # dist/index.html を作る（ダブルクリックで遊べる1ファイル）
 ```
 
@@ -56,10 +56,12 @@ npm run build    # dist/index.html を作る（ダブルクリックで遊べる
 | `src/logic/souls.ts` | 合体（1・5・10）・散らばる数・まとめボーナス・気づく範囲の計算 |
 | `src/logic/soulPhysics.ts` | 散らばった魂の動き（はじけてすべり、止まる。木・岩・池の中に入らない） |
 | `src/logic/fields.ts` | **フィールド**。1つ＝1まとまり（`FIELDS` に足せば増える）。地図の作りかた・行ける条件 |
+| `src/logic/pathfind.ts` | 魔物の道さがし（死神のマスまでの歩数の表を作り、木や池を回りこむ） |
+| `src/logic/move.ts` | 見下ろしで歩くときの当たり判定 |
 | `src/logic/progress.ts` | ランク・お店・保存（記録は「フィールド:ミッション」ごと） |
 | `src/game/play.ts` | 1回の遊び：魂の列・散らばる・食べられる・泉に流す・ミッション |
 | `src/game/enemies.ts` | 魔物。1種類＝1まとまり（`KINDS` に足せば増える） |
-| `src/game/stage.ts` | 見下ろしの当たり判定と、フィールドの描きかた（草・池・木・岩・泉・霧） |
+| `src/game/stage.ts` | フィールドの描きかた（草・池・木・岩・泉・霧） |
 | `src/game/town.ts` | 地獄の町（文字の地図・建物・鬼・会話） |
 | `src/game/worldmap.ts` | 地獄の門の地図（フィールドとミッションを選ぶ） |
 | `src/game/actor.ts` | 死神の見た目 |

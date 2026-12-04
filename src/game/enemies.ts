@@ -24,6 +24,11 @@ export interface EnemyEnv {
   /** 泉の中心と、安全地帯の半径（魔物は入れない） */
   spring: { x: number; y: number };
   safeR: number;
+  /**
+   * 歩く魔物が 死神のほうへ行くとき、いま向かう点（木や池を回りこむ道すじ）。
+   * x, y は魔物の足もと、r はからだの半径。行き先がなければ null
+   */
+  route(x: number, y: number, r: number): { x: number; y: number } | null;
 }
 
 export type Mode = "wander" | "notice" | "chase";
@@ -40,6 +45,8 @@ export interface Enemy extends Body {
   vz: number;
   /** かべに当たった（向きを変える合図） */
   blocked: boolean;
+  /** 歩こうとしているのに、ほとんど進めていない時間（引っかかっている） */
+  stuckT: number;
   mode: Mode;
   modeT: number;
   /** 見失っている時間 */
@@ -116,13 +123,20 @@ function roam(e: Enemy, dt: number, speed: number) {
   }
 }
 
-/** 死神のほうへ歩く。かべに当たったら、少しのあいだ横へよける */
+/** 死神のほうへ行くとき、いま向かう点（見通せれば死神、見通せなければ 回りこむ道すじの先） */
+function chaseTarget(e: Enemy, env: EnemyEnv) {
+  return env.route(gx(e), gy(e), e.kind.r) ?? { x: env.px, y: env.py };
+}
+
+/** 死神のほうへ歩く。木や池は回りこむ。それでも引っかかったら、少しのあいだ横へよける */
 function walkToward(e: Enemy, env: EnemyEnv, dt: number, speed: number) {
-  const dx = env.px - gx(e);
-  const dy = env.py - gy(e);
-  if (e.blocked && e.phase !== "side") {
+  const tg = chaseTarget(e, env);
+  const dx = tg.x - gx(e);
+  const dy = tg.y - gy(e);
+  if (e.stuckT > 0.3 && e.phase !== "side") {
     e.phase = "side";
     e.phaseT = 0.45;
+    e.stuckT = 0;
     const s = Math.random() < 0.5 ? 1 : -1;
     face(e, -dy * s, dx * s);
   }
@@ -205,15 +219,32 @@ export const KINDS: EnemyKind[] = [
       }
     },
     chase(e, env, dt) {
-      // しゃがむ（予備動作）→ 死神がいた所へ 大ジャンプ
+      // しゃがむ（予備動作）→ 死神がいた所へ 大ジャンプ。
+      // 木や池でさえぎられているときは、回りこむ道すじにそって ぴょんぴょん進む
       if (e.z > 0) return;
       e.phaseT -= dt;
       e.vx = 0;
       e.vy = 0;
       if (e.phase !== "crouch" && e.phaseT <= 0) {
-        e.phase = "crouch";
-        e.phaseT = 0.45;
-        face(e, env.px - gx(e), env.py - gy(e));
+        const tg = chaseTarget(e, env);
+        const direct = tg.x === env.px && tg.y === env.py;
+        if (direct) {
+          e.phase = "crouch";
+          e.phaseT = 0.45;
+          face(e, env.px - gx(e), env.py - gy(e));
+        } else {
+          // 回りこむときは 予備動作なしの 小さなジャンプ
+          const dx = tg.x - gx(e);
+          const dy = tg.y - gy(e);
+          const d = Math.hypot(dx, dy) || 1;
+          face(e, dx, dy);
+          const air = (2 * 220) / HOP_G;
+          const sp = Math.min(d, 90) / air;
+          e.vz = 220;
+          e.vx = (dx / d) * sp;
+          e.vy = (dy / d) * sp;
+          e.phaseT = 0.15;
+        }
       } else if (e.phase === "crouch" && e.phaseT <= 0) {
         e.phase = "";
         e.phaseT = 1.0;
@@ -353,6 +384,7 @@ export function makeEnemy(kind: EnemyKind, x: number, y: number, belly: number):
     z: kind.flying ? 28 : 0,
     vz: 0,
     blocked: false,
+    stuckT: 0,
     mode: "wander",
     modeT: 0,
     lostT: 0,
@@ -456,8 +488,14 @@ export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
     const wantZ = e.phase === "swoop" ? 6 : 28;
     e.z += (wantZ - e.z) * Math.min(1, dt * (e.phase === "swoop" ? 10 : 3));
   } else {
+    const x0 = e.x;
+    const y0 = e.y;
+    const want = Math.hypot(e.vx, e.vy) * dt;
     const hit = moveBody(e, dt, env.solid);
     e.blocked = hit.hitX || hit.hitY;
+    // かべぞいに すべっているだけなら 引っかかりではない。ほとんど進めていないときだけ数える
+    const moved = Math.hypot(e.x - x0, e.y - y0);
+    e.stuckT = want > 0.5 && moved < want * 0.3 ? e.stuckT + dt : 0;
     if (e.z > 0 || e.vz > 0) {
       e.vz -= HOP_G * dt;
       e.z += e.vz * dt;
