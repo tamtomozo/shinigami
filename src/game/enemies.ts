@@ -3,7 +3,7 @@
 import { TUNE } from "../config";
 import { awarenessScale } from "../logic/souls";
 import { sfx } from "./audio";
-import { circle, ctx, rr, txt } from "./canvas";
+import { circle, ctx, glow, rr, txt } from "./canvas";
 import { groundAhead, moveBody, wallAhead, type Body, type Stage } from "./stage";
 
 export interface EnemyEnv {
@@ -34,6 +34,10 @@ export interface Enemy extends Body {
   phaseT: number;
   /** おなかの中の魂（食べた魂。倒すと出てくる） */
   belly: number;
+  /** いまの大きさの倍率（おなかの魂が多いほど大きい。少しずつ近づける） */
+  scale: number;
+  /** 魂を食べたときの「ぶるん」 */
+  gulpT: number;
   flash: number;
   hurtT: number;
   /** 出てくるときの演出 */
@@ -251,6 +255,8 @@ export function makeEnemy(kind: EnemyKind, x: number, y: number, belly: number):
     phase: "",
     phaseT: Math.random(),
     belly,
+    scale: bellyScale(belly),
+    gulpT: 0,
     flash: 0,
     hurtT: 0,
     appearT: 0.6,
@@ -265,9 +271,36 @@ export function awareRadius(carried: number) {
   return TUNE.awareBase * awarenessScale(carried);
 }
 
+/** おなかの魂の数 → 大きさの倍率 */
+export function bellyScale(belly: number) {
+  const k = Math.min(belly, TUNE.bellyScaleFull) / TUNE.bellyScaleFull;
+  return 1 + (TUNE.bellyScaleMax - 1) * k;
+}
+
+/** 魂を1つ食べる */
+export function feedEnemy(e: Enemy) {
+  e.belly++;
+  e.gulpT = 0.25;
+}
+
+/**
+ * 見た目どおりの大きさの箱（鎌が当たる・死神がぶつかる）。
+ * 歩く魔物は足元、飛ぶ魔物は真ん中を中心に大きくする。
+ * 床やかべとの当たりは元の大きさのまま（大きくなってもめりこまない）。
+ */
+export function enemyBox(e: Enemy) {
+  const w = e.w * e.scale;
+  const h = e.h * e.scale;
+  const x = e.x + e.w / 2 - w / 2;
+  const y = e.kind.flying ? e.y + e.h / 2 - h / 2 : e.y + e.h - h;
+  return { x, y, w, h };
+}
+
 export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
   e.t += dt;
   e.flash = Math.max(0, e.flash - dt);
+  e.gulpT = Math.max(0, e.gulpT - dt);
+  e.scale += (bellyScale(e.belly) - e.scale) * Math.min(1, dt * 5);
   e.markT = Math.max(0, e.markT - dt);
   if (e.appearT > 0) {
     e.appearT -= dt;
@@ -318,7 +351,8 @@ export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
   if (!e.kind.flying) e.vy = Math.min(e.vy + TUNE.gravity * dt, 900);
   if (e.hurtT > 0) e.vx *= Math.pow(0.02, dt);
   moveBody(env.stage, e, dt);
-  if (e.kind.flying) e.y = Math.max(40, Math.min(e.y, 15 * 32 - e.h - 4));
+  // 飛ぶ魔物は、大きくなっても地面にしずまないようにする
+  if (e.kind.flying) e.y = Math.max(40, Math.min(e.y, 15 * 32 - e.h / 2 - (e.h * e.scale) / 2 - 4));
   // 安全地帯には入れない
   const minX = env.stage.safeX;
   if (e.x < minX) {
@@ -333,7 +367,7 @@ export function drawEnemy(e: Enemy, camX: number, camY: number) {
   const y = e.y - camY;
   if (e.appearT > 0) {
     // 裂け目が開いて出てくる
-    const k = 1 - e.appearT / 0.6;
+    const k = (1 - e.appearT / 0.6) * e.scale;
     ctx.save();
     ctx.translate(x + e.w / 2, y + e.h / 2);
     ctx.scale(k, k);
@@ -342,13 +376,24 @@ export function drawEnemy(e: Enemy, camX: number, camY: number) {
     ctx.restore();
     return;
   }
+  // おなかの魂が多いほど大きく描く（食べた瞬間は「ぶるん」とふくらむ）
+  const s = e.scale * (1 + Math.sin((e.gulpT / 0.25) * Math.PI) * 0.12);
+  const ax = x + e.w / 2;
+  const ay = e.kind.flying ? y + e.h / 2 : y + e.h;
+  ctx.save();
+  ctx.translate(ax, ay);
+  ctx.scale(s, s);
+  ctx.translate(-ax, -ay);
   e.kind.draw(e, x, y);
-  // おなかの魂
-  if (e.belly > 0) {
-    circle(x + e.w / 2, y + e.h * 0.75, 4 + Math.min(e.belly, 10) * 0.4, "rgba(140,200,255,0.8)");
-    txt(String(e.belly), x + e.w / 2, y + e.h + 9, 12, "#bfe6ff");
-  }
-  if (e.markT > 0) txt(e.mark, x + e.w / 2, y - 14 - (0.9 - e.markT) * 10, 22, e.mark === "！" ? "#ff5050" : "#c0c0ff");
+  // おなかの魂がすけて見える（数は出さない）
+  if (e.belly > 0) glow(x + e.w / 2, y + e.h * 0.62, e.w * 0.45, "rgba(140,200,255,0.9)", 0.75);
+  ctx.restore();
+  const b = enemyBox(e);
+  if (e.markT > 0) txt(e.mark, b.x - camX + b.w / 2, b.y - camY - 14 - (0.9 - e.markT) * 10, 22, e.mark === "！" ? "#ff5050" : "#c0c0ff");
 }
 
-export const enemyCenter = (e: Enemy) => ({ x: cx(e), y: cy(e) });
+/** 見た目の真ん中（魂が吸いこまれる先・倒したとき魂が出る場所） */
+export const enemyCenter = (e: Enemy) => {
+  const b = enemyBox(e);
+  return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+};

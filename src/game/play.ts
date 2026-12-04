@@ -5,9 +5,10 @@ import { addPoints, type SaveData } from "../logic/progress";
 import { bonusMultiplier, composeTrail, countTiers, scatterCount, sendPoints, TIER_VALUE, type Tier } from "../logic/souls";
 import { setChoir, sfx } from "./audio";
 import { circle, ctx, glow, H, rr, txt, W } from "./canvas";
-import { awareRadius, drawEnemy, enemyCenter, makeEnemy, pickKind, updateEnemy, type Enemy, type EnemyEnv } from "./enemies";
+import { awareRadius, drawEnemy, enemyBox, enemyCenter, feedEnemy, makeEnemy, pickKind, updateEnemy, type Enemy, type EnemyEnv } from "./enemies";
 import { input } from "./input";
-import { buildStage, drawBackground, drawStage, moveBody, ROWS, TS, type Body, type Stage } from "./stage";
+import { stepSoul, type SoulWorld } from "../logic/soulPhysics";
+import { buildStage, drawBackground, drawStage, isPlatform, isSolid, moveBody, ROWS, tileAt, TS, type Body, type Stage } from "./stage";
 import { Menu } from "./ui";
 
 export interface RunResult {
@@ -42,6 +43,8 @@ interface FreeSoul {
   delay: number;
   /** 攻撃を受けて散らばった魂（ずっと点滅） */
   scattered: boolean;
+  /** 床や足場の上に止まっている */
+  landed: boolean;
   /** 魔物に吸いこまれている途中 */
   target: Enemy | null;
   eating: boolean;
@@ -84,6 +87,13 @@ const REBIRTH = ["はな", "ことり", "ねこ", "ちょうちょ", "こいぬ"
 
 export class Run {
   readonly stage: Stage = buildStage();
+  private readonly soulWorld: SoulWorld = {
+    ts: TS,
+    solid: (tx, ty) => isSolid(tileAt(this.stage, tx, ty)),
+    platform: (tx, ty) => isPlatform(tileAt(this.stage, tx, ty)),
+    minX: this.stage.leftLimit,
+    maxX: this.stage.w * TS - TS,
+  };
   private p: Player;
   carried = 0;
   private history: { x: number; y: number }[] = [];
@@ -294,7 +304,7 @@ export class Run {
     const hx = p.dir > 0 ? this.pcx : this.pcx - r;
     const box = { x: hx, y: p.y - 12, w: r, h: p.h + 16 };
     for (const e of this.enemies) {
-      if (e.dead || e.appearT > 0 || p.hitSet.has(e) || !overlap(box, e)) continue;
+      if (e.dead || e.appearT > 0 || p.hitSet.has(e) || !overlap(box, enemyBox(e))) continue;
       p.hitSet.add(e);
       e.hp -= this.scythe.dmg;
       e.flash = 0.12;
@@ -319,7 +329,7 @@ export class Run {
     const c = enemyCenter(e);
     for (let i = 0; i < n; i++) this.addFreeSoul(c.x, c.y, false);
     this.burst(c.x, c.y, 14, "#b080ff", 220);
-    if (e.belly > 0) this.popup(`とりかえした！ +${e.belly}`, c.x, c.y - 30, "#bfe6ff", 18);
+    if (e.belly > 0) this.popup("とりかえした！", c.x, c.y - 30, "#bfe6ff", 18);
     sfx.defeat();
   }
 
@@ -442,7 +452,7 @@ export class Run {
       vy: Math.sin(a) * sp,
       life: scattered ? TUNE.scatterBlinkSec : TUNE.dropLifeSec,
       delay: scattered ? TUNE.pickupDelaySec : 0.25,
-      scattered, target: null, eating: false, t: Math.random() * 6,
+      scattered, landed: false, target: null, eating: false, t: Math.random() * 6,
     });
   }
 
@@ -450,7 +460,12 @@ export class Run {
     if (n <= 0) return;
     this.changeCarried(this.carried - n);
     for (let i = 0; i < n; i++) this.addFreeSoul(this.pcx, this.pcy, true);
-    this.popup(`-${n}`, this.pcx, this.p.y - 30, "#ff8a8a", 22);
+    this.popup("おとした！", this.pcx, this.p.y - 30, "#ff8a8a", 18);
+  }
+
+  /** 魂の動き（ゆっくり落ちて、床や足場の上で止まる）。中身は logic/soulPhysics.ts */
+  private moveFreeSoul(s: FreeSoul, dt: number) {
+    stepSoul(s, dt, this.soulWorld);
   }
 
   private nearestEnemy(x: number, y: number): Enemy | null {
@@ -471,7 +486,6 @@ export class Run {
   private updateSouls(dt: number) {
     let picked = 0;
     let eatenSound = false;
-    const groundY = (ROWS - 2) * TS - 14;
     for (const s of this.souls) {
       s.t += dt;
       if (s.eating) {
@@ -488,7 +502,7 @@ export class Run {
         const dy = c.y - s.y;
         const d = Math.hypot(dx, dy);
         if (d < 14) {
-          s.target.belly++;
+          feedEnemy(s.target);
           s.life = -99;
           eatenSound = true;
           continue;
@@ -499,14 +513,9 @@ export class Run {
         continue;
       }
       s.delay -= dt;
-      s.life -= dt;
-      const damp = Math.pow(0.04, dt);
-      s.vx *= damp;
-      s.vy *= damp;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt + Math.sin(s.t * 3) * 6 * dt;
-      s.y = Math.min(groundY, Math.max(30, s.y));
-      s.x = Math.max(this.stage.leftLimit + 8, Math.min(this.stage.w * TS - 8, s.x));
+      // 残り時間は、床に着いてから減らす（ゆっくり落ちているあいだに食べられないように）
+      if (s.landed) s.life -= dt;
+      this.moveFreeSoul(s, dt);
       // 拾う
       if (this.alive && s.delay <= 0 && Math.hypot(s.x - this.pcx, s.y - this.pcy) < TUNE.pickupRadius) {
         if (this.carried + picked < this.cap) {
@@ -557,7 +566,7 @@ export class Run {
       updateEnemy(e, env, dt);
       if (this.alive && this.p.invuln <= 0 && e.appearT <= 0 && !e.dead && this.endT < 0) {
         const hurt = { x: this.p.x + 4, y: this.p.y + 4, w: this.p.w - 8, h: this.p.h - 6 };
-        if (overlap(hurt, e)) this.hurtPlayer(e.x + e.w / 2);
+        if (overlap(hurt, enemyBox(e))) this.hurtPlayer(e.x + e.w / 2);
       }
     }
     this.enemies = this.enemies.filter((e) => !e.dead);
@@ -705,11 +714,13 @@ export class Run {
     for (const s of this.souls) {
       const blink = s.eating || s.scattered || s.life < 2;
       const fast = s.life < 1.2 ? 12 : 6;
+      // ふわふわ ゆれる（上にだけゆらして、床にめりこまないようにする）
+      const sy = s.y - cy - (s.eating ? 0 : (1 + Math.sin(s.t * 3)) * 2);
       if (blink && !s.eating && Math.floor(this.t * fast) % 2 === 0) {
-        circle(s.x - cx, s.y - cy, 4, "rgba(160,220,255,0.35)");
+        circle(s.x - cx, sy, 4, "rgba(160,220,255,0.35)");
         continue;
       }
-      drawSoul("hitodama", s.x - cx, s.y - cy, s.t, s.eating ? 0.6 : 1);
+      drawSoul("hitodama", s.x - cx, sy, s.t, s.eating ? 0.6 : 1);
     }
 
     for (const e of this.enemies) drawEnemy(e, cx, cy);
@@ -795,8 +806,6 @@ export class Run {
       ctx.strokeStyle = "#d8e0f0";
       ctx.stroke();
     }
-    // 頭の上の数
-    if (this.carried > 0) txt(String(this.carried), x + p.w / 2, y - 26, 16, this.carried >= this.cap ? "#ffcf6a" : "#dff2ff");
   }
 
   private drawHud() {
