@@ -508,7 +508,7 @@ export class Run {
       s.y = Math.min(groundY, Math.max(30, s.y));
       s.x = Math.max(this.stage.leftLimit + 8, Math.min(this.stage.w * TS - 8, s.x));
       // 拾う
-      if (this.alive && s.delay <= 0 && Math.hypot(s.x - this.pcx, s.y - this.pcy) < 32) {
+      if (this.alive && s.delay <= 0 && Math.hypot(s.x - this.pcx, s.y - this.pcy) < TUNE.pickupRadius) {
         if (this.carried + picked < this.cap) {
           picked++;
           s.life = -99;
