@@ -1,0 +1,52 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #0c0618;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+canvas {
+  display: block;
+  border-radius: 10px;
+  box-shadow: 0 0 50px rgba(0, 0, 0, 0.6);
+}
+#touch {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  display: none;
+}
+#touch.on {
+  display: block;
+}
+.tb {
+  position: absolute;
+  pointer-events: auto;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: rgba(200, 180, 255, 0.25);
+  border: 3px solid rgba(255, 255, 255, 0.55);
+  color: #fff;
+  font: bold 15px sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-shadow: 0 1px 3px #000;
+  touch-action: none;
+}
+.tb.hold {
+  background: rgba(200, 180, 255, 0.5);
+}
+.tb.small {
+  width: 44px;
+  height: 44px;
+}
