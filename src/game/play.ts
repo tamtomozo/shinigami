@@ -1,18 +1,36 @@
-// 1回の遊び（ミッション1回ぶん）
-//   核の一文：「魔物から取り返した魂を、落とさずに流転の川まで連れていく」
+// 1回の遊び（フィールド1つで、ミッション1回ぶん）
+//   核の一文：「魔物から取り返した魂を、落とさずに流転の泉まで連れていく」
 import { TUNE, type MissionDef } from "../config";
+import { generateField, isBlocked, tileOf, type Field, type FieldDef } from "../logic/fields";
 import { addPoints, type SaveData } from "../logic/progress";
+import { stepSoul, type SoulWorld } from "../logic/soulPhysics";
 import { bonusMultiplier, composeTrail, countTiers, scatterCount, sendPoints, TIER_VALUE, type Tier } from "../logic/souls";
+import { drawShinigami } from "./actor";
 import { setChoir, sfx } from "./audio";
 import { circle, ctx, glow, H, rr, txt, W } from "./canvas";
-import { awareRadius, drawEnemy, enemyBox, enemyCenter, feedEnemy, makeEnemy, pickKind, updateEnemy, type Enemy, type EnemyEnv } from "./enemies";
-import { input } from "./input";
-import { stepSoul, type SoulWorld } from "../logic/soulPhysics";
-import { buildStage, drawBackground, drawStage, isPlatform, isSolid, moveBody, ROWS, tileAt, TS, type Body, type Stage } from "./stage";
+import {
+  awareRadius,
+  drawEnemy,
+  enemyBody,
+  enemyGround,
+  feedEnemy,
+  gx,
+  gy,
+  hitRadius,
+  LOW_Z,
+  makeEnemy,
+  pickKind,
+  updateEnemy,
+  type Enemy,
+  type EnemyEnv,
+} from "./enemies";
+import { input, moveDir } from "./input";
+import { fieldSolid, FieldView, moveBody, TS, type Body, type Drawable, type SolidFn } from "./stage";
 import { Menu } from "./ui";
 
 export interface RunResult {
   mission: MissionDef;
+  field: FieldDef;
   cleared: boolean;
   /** 流した魂の数 */
   sent: number;
@@ -21,20 +39,23 @@ export interface RunResult {
   reason: "clear" | "dawn" | "quit";
 }
 
+/** 足もとの箱は 幅20×高さ14 */
 interface Player extends Body {
-  dir: number;
+  fx: number;
+  fy: number;
+  walk: number;
+  moving: boolean;
   hp: number;
   invuln: number;
+  knockT: number;
   attackT: number;
   coolT: number;
   hitSet: Set<Enemy>;
   downT: number;
-  coyote: number;
-  jumpBuf: number;
-  dropT: number;
 }
 
 interface FreeSoul {
+  /** 地面の上の場所 */
   x: number;
   y: number;
   vx: number;
@@ -43,7 +64,7 @@ interface FreeSoul {
   delay: number;
   /** 攻撃を受けて散らばった魂（ずっと点滅） */
   scattered: boolean;
-  /** 床や足場の上に止まっている */
+  /** 止まっている */
   landed: boolean;
   /** 魔物に吸いこまれている途中 */
   target: Enemy | null;
@@ -84,16 +105,15 @@ interface Popup {
 
 const RADIUS: Record<Tier, number> = { odama: 13, tama: 9, hitodama: 6 };
 const REBIRTH = ["はな", "ことり", "ねこ", "ちょうちょ", "こいぬ", "人の赤ちゃん", "さかな", "うさぎ"];
+/** 魂がういている高さ（地面から） */
+const FLOAT = 22;
+const ATTACK_SEC = 0.16;
 
 export class Run {
-  readonly stage: Stage = buildStage();
-  private readonly soulWorld: SoulWorld = {
-    ts: TS,
-    solid: (tx, ty) => isSolid(tileAt(this.stage, tx, ty)),
-    platform: (tx, ty) => isPlatform(tileAt(this.stage, tx, ty)),
-    minX: this.stage.leftLimit,
-    maxX: this.stage.w * TS - TS,
-  };
+  readonly field: Field;
+  private readonly view: FieldView;
+  private readonly solid: SolidFn;
+  private readonly soulWorld: SoulWorld;
   private p: Player;
   carried = 0;
   private history: { x: number; y: number }[] = [];
@@ -106,7 +126,7 @@ export class Run {
   private stolenPool = 0;
   private spawnT = 0;
   private camX = 0;
-  private readonly camY = ROWS * TS - H;
+  private camY = 0;
   private t = 0;
   private shake = 0;
   private banner: { text: string; sub: string; t: number } | null = null;
@@ -121,18 +141,33 @@ export class Run {
 
   constructor(
     readonly mission: MissionDef,
+    readonly fieldDef: FieldDef,
     private save: SaveData,
     private onSave: (s: SaveData) => void,
   ) {
-    const s = this.stage.start;
+    this.field = generateField(fieldDef);
+    this.view = new FieldView(this.field);
+    this.solid = fieldSolid(this.field);
+    const f = this.field;
+    this.soulWorld = {
+      ts: TS,
+      solid: (tx, ty) => isBlocked(tileOf(f, tx, ty)),
+      minX: TS,
+      maxX: (f.w - 1) * TS,
+      minY: TS,
+      maxY: (f.h - 1) * TS,
+    };
+    const s = f.start;
     this.p = {
-      x: s.x - 12, y: s.y - 38, w: 24, h: 38, vx: 0, vy: 0, onGround: false,
-      dir: 1, hp: TUNE.hp, invuln: 0, attackT: 0, coolT: 0, hitSet: new Set(), downT: 0, coyote: 0, jumpBuf: 0, dropT: 0,
+      x: s.x - 10, y: s.y - 7, w: 20, h: 14, vx: 0, vy: 0,
+      fx: 1, fy: 0, walk: 0, moving: false,
+      hp: TUNE.hp, invuln: 0, knockT: 0, attackT: 0, coolT: 0, hitSet: new Set(), downT: 0,
     };
     this.resetHistory();
+    this.snapCamera();
     this.timeLeft = mission.timeLimitSec ?? 0;
     for (let i = 0; i < TUNE.maxEnemies - 2; i++) this.spawnEnemy(true);
-    this.banner = { text: mission.name, sub: mission.desc, t: 2.6 };
+    this.banner = { text: `${fieldDef.name}　${mission.name}`, sub: mission.desc, t: 2.6 };
   }
 
   // ---- 強化の値 ----
@@ -146,6 +181,7 @@ export class Run {
     return TUNE.scatterRate[this.save.levels.cloak];
   }
 
+  /** 死神の足もと（地面の上） */
   private get pcx() {
     return this.p.x + this.p.w / 2;
   }
@@ -155,14 +191,19 @@ export class Run {
   private get alive() {
     return this.p.downT <= 0;
   }
+  private get springDist() {
+    return Math.hypot(this.pcx - this.field.spring.x, this.pcy - this.field.spring.y);
+  }
 
   /** 試作の確認用：いまの様子（自動テストから読む） */
   debugState() {
     return {
+      field: this.fieldDef.id,
       carried: this.carried,
       hp: this.p.hp,
       x: Math.round(this.pcx),
-      enemies: this.enemies.map((e) => ({ kind: e.kind.id, mode: e.mode, belly: e.belly, x: Math.round(e.x) })),
+      y: Math.round(this.pcy),
+      enemies: this.enemies.map((e) => ({ kind: e.kind.id, mode: e.mode, belly: e.belly, x: Math.round(gx(e)), y: Math.round(gy(e)) })),
       freeSouls: this.souls.length,
       eating: this.souls.filter((s) => s.eating).length,
       stolenPool: this.stolenPool,
@@ -173,7 +214,7 @@ export class Run {
   }
 
   private resetHistory() {
-    this.history = [{ x: this.pcx, y: this.p.y + 6 }];
+    this.history = [{ x: this.pcx, y: this.pcy }];
   }
 
   // ================================================================ 更新
@@ -243,7 +284,7 @@ export class Run {
   private result(reason: RunResult["reason"]): RunResult {
     setChoir(0);
     const cleared = reason === "clear" || reason === "dawn";
-    return { mission: this.mission, cleared, sent: this.sent, points: this.points, reason };
+    return { mission: this.mission, field: this.fieldDef, cleared, sent: this.sent, points: this.points, reason };
   }
 
   // ---------------------------------------------------------------- 死神
@@ -252,71 +293,75 @@ export class Run {
     p.invuln = Math.max(0, p.invuln - dt);
     p.coolT = Math.max(0, p.coolT - dt);
     p.attackT = Math.max(0, p.attackT - dt);
-    p.dropT = Math.max(0, p.dropT - dt);
+    p.knockT = Math.max(0, p.knockT - dt);
     if (p.downT > 0) {
       p.downT -= dt;
       if (p.downT <= 0) this.respawn();
       return;
     }
     const ended = this.endT >= 0;
-    // 横
-    const want = ended ? 0 : (input.held("right") ? 1 : 0) - (input.held("left") ? 1 : 0);
-    if (want) p.dir = want;
-    const target = want * TUNE.moveSpeed;
-    const acc = p.onGround ? 2400 : 1500;
-    if (p.vx < target) p.vx = Math.min(target, p.vx + acc * dt);
-    else if (p.vx > target) p.vx = Math.max(target, p.vx - acc * dt);
-    // ジャンプ（地面をはなれて少しの間・押すのが少し早くても飛べる）
-    p.coyote = p.onGround ? 0.1 : p.coyote - dt;
-    p.jumpBuf = !ended && input.pressed("jump") ? 0.12 : p.jumpBuf - dt;
-    if (p.jumpBuf > 0 && p.coyote > 0) {
-      if (input.held("down")) p.dropT = 0.25;
-      else {
-        p.vy = -TUNE.jumpVel;
-        sfx.jump();
+    // 8方向に歩く（ふき飛ばされている間は動かせない）
+    const d = ended || p.knockT > 0 ? { x: 0, y: 0 } : moveDir();
+    p.moving = d.x !== 0 || d.y !== 0;
+    if (p.moving) {
+      p.walk += dt;
+      // 鎌をふっている間は向きを変えない
+      if (p.attackT <= 0) {
+        p.fx = d.x;
+        p.fy = d.y;
       }
-      p.jumpBuf = 0;
-      p.coyote = 0;
     }
-    if (!input.held("jump") && p.vy < -200) p.vy *= Math.pow(0.0005, dt);
-    p.vy = Math.min(p.vy + TUNE.gravity * dt, 1000);
-    moveBody(this.stage, p, dt, p.dropT > 0);
-    if (p.x < this.stage.leftLimit) {
-      p.x = this.stage.leftLimit;
-      p.vx = 0;
+    if (p.knockT <= 0) {
+      const k = 1 - Math.pow(0.0001, dt);
+      p.vx += (d.x * TUNE.moveSpeed - p.vx) * k;
+      p.vy += (d.y * TUNE.moveSpeed - p.vy) * k;
+    } else {
+      p.vx *= Math.pow(0.05, dt);
+      p.vy *= Math.pow(0.05, dt);
     }
+    moveBody(p, dt, this.solid);
+
     // 鎌
     if (!ended && input.pressed("attack") && p.coolT <= 0) {
-      p.attackT = 0.16;
+      p.attackT = ATTACK_SEC;
       p.coolT = this.scythe.coolSec;
       p.hitSet.clear();
       sfx.slash();
     }
     if (p.attackT > 0) this.scytheHits();
 
-    // 川岸に着いたら流す
-    if (this.pcx < this.stage.bankX && p.onGround && this.carried > 0 && !this.sending && !ended) this.startSending();
+    // 泉のふちに着いたら流す
+    if (this.springDist < this.field.spring.r + TUNE.bankReach && this.carried > 0 && !this.sending && !ended) this.startSending();
   }
 
+  /** 向いている方の扇形（左右 70度ほど）にいる魔物に当たる */
   private scytheHits() {
     const p = this.p;
-    const r = this.scythe.range;
-    const hx = p.dir > 0 ? this.pcx : this.pcx - r;
-    const box = { x: hx, y: p.y - 12, w: r, h: p.h + 16 };
+    const reach = this.scythe.range;
+    const fa = Math.atan2(p.fy, p.fx);
     for (const e of this.enemies) {
-      if (e.dead || e.appearT > 0 || p.hitSet.has(e) || !overlap(box, enemyBox(e))) continue;
+      if (e.dead || e.appearT > 0 || p.hitSet.has(e) || e.z > 50) continue;
+      const dx = gx(e) - this.pcx;
+      const dy = gy(e) - this.pcy;
+      const d = Math.hypot(dx, dy);
+      if (d > reach + hitRadius(e)) continue;
+      let da = Math.abs(Math.atan2(dy, dx) - fa);
+      if (da > Math.PI) da = Math.PI * 2 - da;
+      if (d > 20 && da > 1.25) continue;
       p.hitSet.add(e);
       e.hp -= this.scythe.dmg;
       e.flash = 0.12;
       e.hurtT = 0.25;
-      e.vx = p.dir * 260;
-      e.vy = e.kind.flying ? -60 : -220;
+      const n = d || 1;
+      e.vx = (dx / n) * 260;
+      e.vy = (dy / n) * 260;
       if (e.mode === "wander") {
         e.mode = "chase";
         e.phase = "";
         e.phaseT = 0.6;
       }
-      this.burst(e.x + e.w / 2, e.y + e.h / 2, 6, "#fff", 160);
+      const c = enemyBody(e);
+      this.burst(c.x, c.y, 6, "#fff", 160);
       sfx.hitEnemy();
       if (e.hp <= 0) this.defeat(e);
     }
@@ -326,35 +371,39 @@ export class Run {
     e.dead = true;
     const [a, b] = e.kind.drop;
     const n = a + Math.floor(Math.random() * (b - a + 1)) + e.belly;
-    const c = enemyCenter(e);
-    for (let i = 0; i < n; i++) this.addFreeSoul(c.x, c.y, false);
+    const g = enemyGround(e);
+    for (let i = 0; i < n; i++) this.addFreeSoul(g.x, g.y, false);
+    const c = enemyBody(e);
     this.burst(c.x, c.y, 14, "#b080ff", 220);
     if (e.belly > 0) this.popup("とりかえした！", c.x, c.y - 30, "#bfe6ff", 18);
     sfx.defeat();
   }
 
-  private hurtPlayer(fromX: number) {
+  private hurtPlayer(fromX: number, fromY: number) {
     const p = this.p;
     p.hp -= 1;
     p.invuln = TUNE.invulnSec;
-    const away = this.pcx < fromX ? -1 : 1;
-    p.vx = away * 300;
-    p.vy = -380;
+    const dx = this.pcx - fromX;
+    const dy = this.pcy - fromY;
+    const d = Math.hypot(dx, dy) || 1;
+    p.vx = (dx / d) * 320;
+    p.vy = (dy / d) * 320;
+    p.knockT = 0.22;
     this.shake = 0.3;
     sfx.hurt();
     const n = p.hp <= 0 ? this.carried : scatterCount(this.carried, this.scatterRate);
     this.scatter(n);
     if (p.hp <= 0) {
       p.downT = 1.6;
-      this.banner = { text: "ばたんきゅう…", sub: "川から やりなおし", t: 1.6 };
+      this.banner = { text: "ばたんきゅう…", sub: "泉から やりなおし", t: 1.6 };
     }
   }
 
   private respawn() {
     const p = this.p;
-    const s = this.stage.start;
+    const s = this.field.start;
     p.x = s.x - p.w / 2;
-    p.y = s.y - p.h;
+    p.y = s.y - p.h / 2;
     p.vx = p.vy = 0;
     p.hp = TUNE.hp;
     p.invuln = 2;
@@ -369,7 +418,10 @@ export class Run {
     const before = countTiers(prev);
     const after = countTiers(next);
     this.carried = next;
-    const at = (i: number) => this.trailPos[i] ?? { x: this.pcx, y: this.p.y };
+    const at = (i: number) => {
+      const q = this.trailPos[i] ?? { x: this.pcx, y: this.pcy };
+      return { x: q.x, y: q.y - FLOAT };
+    };
     if (next > prev) {
       // 合体した：新しくできた大きい魂の場所で「ポン」
       if (after.odama > before.odama) {
@@ -401,7 +453,7 @@ export class Run {
 
   private updateTrail(dt: number) {
     // 死神の通った道を記録する（ヘビのように、あとからたどる）
-    const head = { x: this.pcx, y: this.p.y + 6 };
+    const head = { x: this.pcx, y: this.pcy };
     const last = this.history[this.history.length - 1];
     if (Math.hypot(head.x - last.x, head.y - last.y) > 3) {
       this.history.push(head);
@@ -410,7 +462,7 @@ export class Run {
     const tiers = composeTrail(this.carried);
     // 道すじにそって、うしろからの距離で並べる
     const targets: { x: number; y: number }[] = [];
-    let want = 18;
+    let want = 14;
     let i = this.history.length - 1;
     let acc = 0;
     let prev = head;
@@ -444,8 +496,8 @@ export class Run {
 
   // ---------------------------------------------------------------- 散らばった魂・魔物から出た魂
   private addFreeSoul(x: number, y: number, scattered: boolean) {
-    const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.3;
-    const sp = scattered ? 200 + Math.random() * 220 : 120 + Math.random() * 160;
+    const a = Math.random() * Math.PI * 2;
+    const sp = scattered ? 220 + Math.random() * 220 : 110 + Math.random() * 150;
     this.souls.push({
       x, y,
       vx: Math.cos(a) * sp,
@@ -460,12 +512,7 @@ export class Run {
     if (n <= 0) return;
     this.changeCarried(this.carried - n);
     for (let i = 0; i < n; i++) this.addFreeSoul(this.pcx, this.pcy, true);
-    this.popup("おとした！", this.pcx, this.p.y - 30, "#ff8a8a", 18);
-  }
-
-  /** 魂の動き（ゆっくり落ちて、床や足場の上で止まる）。中身は logic/soulPhysics.ts */
-  private moveFreeSoul(s: FreeSoul, dt: number) {
-    stepSoul(s, dt, this.soulWorld);
+    this.popup("おとした！", this.pcx, this.p.y - 50, "#ff8a8a", 18);
   }
 
   private nearestEnemy(x: number, y: number): Enemy | null {
@@ -473,8 +520,7 @@ export class Run {
     let bd = Infinity;
     for (const e of this.enemies) {
       if (e.dead || e.appearT > 0) continue;
-      const c = enemyCenter(e);
-      const d = Math.hypot(c.x - x, c.y - y);
+      const d = Math.hypot(gx(e) - x, gy(e) - y);
       if (d < bd) {
         bd = d;
         best = e;
@@ -489,7 +535,7 @@ export class Run {
     for (const s of this.souls) {
       s.t += dt;
       if (s.eating) {
-        // 魔物のおなかへ吸いこまれる
+        // 魔物のおなかへ吸いこまれる（s.y はこのとき見た目の高さ）
         if (!s.target || s.target.dead) s.target = this.nearestEnemy(s.x, s.y);
         if (!s.target) {
           this.stolenPool++;
@@ -497,7 +543,7 @@ export class Run {
           s.life = -99;
           continue;
         }
-        const c = enemyCenter(s.target);
+        const c = enemyBody(s.target);
         const dx = c.x - s.x;
         const dy = c.y - s.y;
         const d = Math.hypot(dx, dy);
@@ -513,24 +559,25 @@ export class Run {
         continue;
       }
       s.delay -= dt;
-      // 残り時間は、床に着いてから減らす（ゆっくり落ちているあいだに食べられないように）
+      // 残り時間は、止まってから減らす
       if (s.landed) s.life -= dt;
-      this.moveFreeSoul(s, dt);
+      stepSoul(s, dt, this.soulWorld);
       // 拾う
       if (this.alive && s.delay <= 0 && Math.hypot(s.x - this.pcx, s.y - this.pcy) < TUNE.pickupRadius) {
         if (this.carried + picked < this.cap) {
           picked++;
           s.life = -99;
-          this.burst(s.x, s.y, 3, "#9fe0ff", 60);
+          this.burst(s.x, s.y - FLOAT, 3, "#9fe0ff", 60);
           continue;
         } else if (this.fullMsgT <= 0) {
-          this.popup("ランタンが いっぱい！", this.pcx, this.p.y - 40, "#ffcf6a", 16);
+          this.popup("ランタンが いっぱい！", this.pcx, this.p.y - 60, "#ffcf6a", 16);
           this.fullMsgT = 1.5;
         }
       }
       if (s.life <= 0) {
         s.eating = true;
         s.t = 0;
+        s.y -= FLOAT;
         s.target = this.nearestEnemy(s.x, s.y);
       }
     }
@@ -544,29 +591,33 @@ export class Run {
 
   // ---------------------------------------------------------------- 魔物
   private spawnEnemy(instant = false) {
-    const far = this.stage.rifts.filter((r) => Math.abs(r.x - this.pcx) > TUNE.spawnMinDist);
+    const far = this.field.rifts.filter((r) => Math.hypot(r.x - this.pcx, r.y - this.pcy) > TUNE.spawnMinDist);
     if (!far.length) return;
     const r = far[Math.floor(Math.random() * far.length)];
-    const e = makeEnemy(pickKind(), r.x, r.y, this.stolenPool);
+    const e = makeEnemy(pickKind(this.fieldDef.enemies), r.x, r.y, this.stolenPool);
     this.stolenPool = 0;
     if (instant) e.appearT = 0;
+    else sfx.rift();
     this.enemies.push(e);
   }
 
   private updateEnemies(dt: number) {
+    const f = this.field;
     const env: EnemyEnv = {
-      stage: this.stage,
+      solid: this.solid,
+      bounds: { minX: TS * 2, maxX: (f.w - 2) * TS, minY: TS * 2, maxY: (f.h - 2) * TS },
       px: this.pcx,
       py: this.pcy,
       carried: this.carried,
-      playerSafe: this.pcx < this.stage.safeX,
+      playerSafe: this.springDist < TUNE.safeRadius,
       playerGone: !this.alive,
+      spring: f.spring,
+      safeR: TUNE.safeRadius,
     };
     for (const e of this.enemies) {
       updateEnemy(e, env, dt);
-      if (this.alive && this.p.invuln <= 0 && e.appearT <= 0 && !e.dead && this.endT < 0) {
-        const hurt = { x: this.p.x + 4, y: this.p.y + 4, w: this.p.w - 8, h: this.p.h - 6 };
-        if (overlap(hurt, enemyBox(e))) this.hurtPlayer(e.x + e.w / 2);
+      if (this.alive && this.p.invuln <= 0 && e.appearT <= 0 && !e.dead && this.endT < 0 && e.z < LOW_Z) {
+        if (Math.hypot(gx(e) - this.pcx, gy(e) - this.pcy) < 10 + hitRadius(e)) this.hurtPlayer(gx(e), gy(e));
       }
     }
     this.enemies = this.enemies.filter((e) => !e.dead);
@@ -579,12 +630,12 @@ export class Run {
     } else this.spawnT = 0;
   }
 
-  // ---------------------------------------------------------------- 川に流す
+  // ---------------------------------------------------------------- 泉に流す
   private startSending() {
     const tiers = composeTrail(this.carried);
     const items: SendItem[] = tiers.map((tier, i) => {
-      const q = this.trailPos[i] ?? { x: this.pcx, y: this.p.y };
-      return { tier, sx: q.x, sy: q.y, x: q.x, y: q.y, launchAt: i * TUNE.sendIntervalSec, p: 0, done: false };
+      const q = this.trailPos[i] ?? { x: this.pcx, y: this.pcy };
+      return { tier, sx: q.x, sy: q.y - FLOAT, x: q.x, y: q.y - FLOAT, launchAt: i * TUNE.sendIntervalSec, p: 0, done: false };
     });
     this.sending = { items, t: 0, total: this.carried, counter: 0, idx: 0 };
     this.carried = 0;
@@ -595,7 +646,7 @@ export class Run {
     const sd = this.sending;
     if (!sd) return;
     sd.t += dt;
-    const rp = this.stage.riverPoint;
+    const rp = this.field.spring;
     for (const it of sd.items) {
       if (it.done || sd.t < it.launchAt) continue;
       it.p = Math.min(1, it.p + dt / 0.5);
@@ -614,11 +665,11 @@ export class Run {
     it.done = true;
     sd.counter += TIER_VALUE[it.tier];
     sfx.send(sd.idx++);
-    const rp = this.stage.riverPoint;
+    const rp = this.field.spring;
     this.burst(rp.x, rp.y, it.tier === "hitodama" ? 4 : 10, it.tier === "odama" ? "#ffd75a" : "#bfe6ff", 140);
     if (it.tier === "odama") {
       const what = REBIRTH[Math.floor(Math.random() * REBIRTH.length)];
-      this.popup(`${what}に てんせい！`, rp.x + 70, rp.y - 70 - Math.random() * 60, "#ffe9a8", 16);
+      this.popup(`${what}に てんせい！`, rp.x + (Math.random() - 0.5) * 140, rp.y - 90 - Math.random() * 50, "#ffe9a8", 16);
     }
   }
 
@@ -633,12 +684,12 @@ export class Run {
     this.points += pts;
     this.save = addPoints(this.save, pts);
     this.onSave(this.save);
-    const rp = this.stage.riverPoint;
+    const rp = this.field.spring;
     if (mult > 1) {
       this.banner = { text: `まとめて ${total}こ！ ×${mult} ボーナス`, sub: `おくりポイント +${pts}`, t: 2.2 };
       sfx.bonus();
     } else {
-      this.popup(`おくりポイント +${pts}`, rp.x + 90, rp.y - 110, "#bfe6ff", 20);
+      this.popup(`おくりポイント +${pts}`, rp.x, rp.y - 130, "#bfe6ff", 20);
       sfx.ok();
     }
     this.sending = null;
@@ -657,6 +708,22 @@ export class Run {
     this.pops.push({ text, x, y, t: 1.3, color, size });
   }
 
+  private cameraTarget() {
+    const f = this.field;
+    const x = this.pcx - W / 2 + this.p.fx * 30;
+    const y = this.pcy - 20 - H / 2 + this.p.fy * 20;
+    return {
+      x: Math.max(0, Math.min(f.w * TS - W, x)),
+      y: Math.max(0, Math.min(f.h * TS - H, y)),
+    };
+  }
+
+  private snapCamera() {
+    const c = this.cameraTarget();
+    this.camX = c.x;
+    this.camY = c.y;
+  }
+
   private updateEffects(dt: number) {
     for (const q of this.parts) {
       q.life -= dt;
@@ -671,27 +738,42 @@ export class Run {
       q.y -= 30 * dt;
     }
     this.pops = this.pops.filter((q) => q.t > 0);
-    // カメラ
-    const want = this.pcx - W * 0.42 + this.p.dir * 40;
-    this.camX += (want - this.camX) * Math.min(1, dt * 5);
-    this.camX = Math.max(0, Math.min(this.stage.w * TS - W, this.camX));
+    const c = this.cameraTarget();
+    const k = Math.min(1, dt * 5);
+    this.camX += (c.x - this.camX) * k;
+    this.camY += (c.y - this.camY) * k;
   }
 
   // ================================================================ 描く
   draw() {
     const dawn = this.mission.timeLimitSec ? Math.max(0, 1 - this.timeLeft / this.mission.timeLimitSec) ** 2 : 0;
-    drawBackground(this.camX, this.t, dawn);
+    ctx.fillStyle = "#0c0618";
+    ctx.fillRect(0, 0, W, H);
     ctx.save();
     if (this.shake > 0) ctx.translate((Math.random() - 0.5) * 10 * this.shake * 3, (Math.random() - 0.5) * 10 * this.shake * 3);
     const cx = this.camX;
     const cy = this.camY;
-    drawStage(this.stage, cx, cy, this.t);
+    this.view.drawGround(cx, cy, this.t);
+    // 裂け目
+    for (const r of this.field.rifts) {
+      const x = r.x - cx;
+      const y = r.y - cy;
+      if (x < -40 || x > W + 40 || y < -40 || y > H + 40) continue;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 16, 6 + Math.sin(this.t * 3 + r.x) * 1.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(30,0,40,0.7)";
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(200,90,255,0.45)";
+      ctx.stroke();
+    }
+    this.view.drawSpring(cx, cy, this.t, this.field.spring.r + TUNE.bankReach, TUNE.safeRadius);
 
     // 魂の光＝魔物に気づかれる範囲（光が強いほど遠くまで気づかれる）
     if (this.alive) {
       const r = awareRadius(this.carried);
       const k = Math.min(1, this.carried / 30);
-      glow(this.pcx - cx, this.pcy - cy, r, `rgba(${Math.round(120 + 135 * k)},${Math.round(200 + 20 * k)},255,0.55)`, 0.25 + 0.35 * k);
+      glow(this.pcx - cx, this.pcy - cy, r, `rgba(${Math.round(120 + 135 * k)},${Math.round(200 + 20 * k)},255,0.55)`, 0.18 + 0.3 * k);
       ctx.beginPath();
       ctx.arc(this.pcx - cx, this.pcy - cy, r, 0, Math.PI * 2);
       ctx.setLineDash([6, 8]);
@@ -701,30 +783,44 @@ export class Run {
       ctx.setLineDash([]);
     }
 
-    // 列は半透明で、魔物や弾より奥に描く
+    // 地面の魂（止まっている魂・すべっている魂）
+    for (const s of this.souls) {
+      if (s.eating) continue;
+      circle(s.x - cx, s.y - cy, 4, "rgba(0,0,0,0.25)");
+    }
+
+    // 列は半透明で、魔物より奥に描く
     const tiers = composeTrail(this.carried);
     this.trailPos.forEach((q, i) => {
       const tier = tiers[i];
-      if (tier) drawSoul(tier, q.x - cx, q.y - cy + Math.sin(this.t * 3 + i) * 3, this.t + i, 0.75);
+      if (tier) drawSoul(tier, q.x - cx, q.y - cy - FLOAT + Math.sin(this.t * 3 + i) * 3, this.t + i, 0.75);
     });
-    // 川へ流れていく魂
-    if (this.sending) for (const it of this.sending.items) if (!it.done) drawSoul(it.tier, it.x - cx, it.y - cy, this.t, 1);
 
-    // 散らばった魂・魔物から出た魂
+    // 木・岩・魔物・死神を、奥から手前の順に
+    const list: Drawable[] = this.view.objects(cx, cy, this.alive ? { x: this.pcx, y: this.pcy } : null);
+    for (const e of this.enemies) list.push({ y: gy(e), draw: () => drawEnemy(e, cx, cy) });
+    list.push({ y: this.p.y + this.p.h, draw: () => this.drawPlayer(cx, cy) });
+    list.sort((a, b) => a.y - b.y);
+    for (const d of list) d.draw();
+    if (this.fieldDef.look === "marsh") this.view.drawFog(cx, cy, this.t);
+
+    // 散らばった魂・魔物から出た魂（木のかげに かくれないように、上に描く）
     for (const s of this.souls) {
-      const blink = s.eating || s.scattered || s.life < 2;
+      if (s.eating) {
+        drawSoul("hitodama", s.x - cx, s.y - cy, s.t, 0.6);
+        continue;
+      }
+      const blink = s.scattered || s.life < 2;
       const fast = s.life < 1.2 ? 12 : 6;
-      // ふわふわ ゆれる（上にだけゆらして、床にめりこまないようにする）
-      const sy = s.y - cy - (s.eating ? 0 : (1 + Math.sin(s.t * 3)) * 2);
-      if (blink && !s.eating && Math.floor(this.t * fast) % 2 === 0) {
+      const sy = s.y - cy - FLOAT + 8 - (1 + Math.sin(s.t * 3)) * 2;
+      if (blink && Math.floor(this.t * fast) % 2 === 0) {
         circle(s.x - cx, sy, 4, "rgba(160,220,255,0.35)");
         continue;
       }
-      drawSoul("hitodama", s.x - cx, sy, s.t, s.eating ? 0.6 : 1);
+      drawSoul("hitodama", s.x - cx, sy, s.t, 1);
     }
-
-    for (const e of this.enemies) drawEnemy(e, cx, cy);
-    this.drawPlayer(cx, cy);
+    // 泉へ流れていく魂
+    if (this.sending) for (const it of this.sending.items) if (!it.done) drawSoul(it.tier, it.x - cx, it.y - cy, this.t, 1);
 
     for (const q of this.parts) {
       ctx.globalAlpha = q.life / q.max;
@@ -739,73 +835,41 @@ export class Run {
     ctx.globalAlpha = 1;
     // 流しているあいだの数
     if (this.sending) {
-      const rp = this.stage.riverPoint;
-      txt(`+${this.sending.counter}`, rp.x - cx + 40, rp.y - cy - 60, 34, "#e6f6ff");
+      const rp = this.field.spring;
+      txt(`+${this.sending.counter}`, rp.x - cx, rp.y - cy - 110, 34, "#e6f6ff");
     }
     ctx.restore();
+    // 夜明けが近づくと、空があかるくなる
+    if (dawn > 0) {
+      ctx.fillStyle = `rgba(255,170,110,${(0.25 * dawn).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
     this.drawHud();
     if (this.paused) this.drawPause();
   }
 
   private drawPlayer(cx: number, cy: number) {
     const p = this.p;
+    const x = this.pcx - cx;
+    const y = p.y + p.h - cy;
     if (!this.alive) {
       const k = Math.max(0, p.downT / 1.6);
       ctx.globalAlpha = k;
-      rr(p.x - cx - 4, p.y - cy + p.h - 12, p.w + 8, 12, 6);
+      rr(x - 16, y - 10, 32, 12, 6);
       ctx.fillStyle = "#30203f";
       ctx.fill();
       ctx.globalAlpha = 1;
       return;
     }
     if (p.invuln > 0 && Math.floor(p.invuln * 14) % 2 === 0) return;
-    const x = p.x - cx;
-    const y = p.y - cy;
-    // 鎌のふり
-    if (p.attackT > 0) {
-      const k = 1 - p.attackT / 0.16;
-      const r = this.scythe.range;
-      ctx.beginPath();
-      const a0 = p.dir > 0 ? -1.4 : Math.PI + 1.4;
-      const a1 = p.dir > 0 ? -1.4 + 2.2 * k : Math.PI + 1.4 - 2.2 * k;
-      ctx.arc(x + p.w / 2, y + p.h / 2, r * 0.9, Math.min(a0, a1), Math.max(a0, a1));
-      ctx.lineWidth = 10;
-      ctx.strokeStyle = "rgba(220,240,255,0.7)";
-      ctx.stroke();
-    }
-    // マント（からだ）
-    ctx.beginPath();
-    ctx.moveTo(x + p.w / 2, y);
-    ctx.lineTo(x + p.w + 4, y + p.h);
-    ctx.lineTo(x - 4, y + p.h);
-    ctx.closePath();
-    ctx.fillStyle = "#3a2470";
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "#c8b8ff";
-    ctx.stroke();
-    rr(x + 1, y, p.w - 2, 20, 10);
-    ctx.fillStyle = "#4a3088";
-    ctx.fill();
-    ctx.stroke();
-    // 顔
-    circle(x + p.w / 2 + p.dir * 3, y + 11, 7, "#f2eee6");
-    circle(x + p.w / 2 + p.dir * 5, y + 10, 1.6, "#1a1030");
-    // 鎌の柄
-    if (p.attackT <= 0) {
-      ctx.beginPath();
-      ctx.moveTo(x + p.w / 2 - p.dir * 10, y + p.h);
-      ctx.lineTo(x + p.w / 2 - p.dir * 4, y - 10);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "#8a6a4a";
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(x + p.w / 2 - p.dir * 4, y - 10);
-      ctx.quadraticCurveTo(x + p.w / 2 + p.dir * 14, y - 16, x + p.w / 2 + p.dir * 20, y - 2);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "#d8e0f0";
-      ctx.stroke();
-    }
+    drawShinigami(x, y, {
+      fx: p.fx,
+      fy: p.fy,
+      walk: p.moving ? p.walk : this.t,
+      moving: p.moving,
+      swing: p.attackT > 0 ? 1 - p.attackT / ATTACK_SEC : -1,
+      reach: this.scythe.range,
+    });
   }
 
   private drawHud() {
@@ -835,17 +899,50 @@ export class Run {
       txt(`${m.name}　夜明けまで ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, W / 2, 26, 20, urgent ? "#ffb070" : "#e8e0ff");
     }
     txt(`おくりポイント +${this.points}`, W - 20, 26, 18, "#bfe6ff", "right");
+    txt(this.fieldDef.name, W - 20, 52, 14, "#a8c8b0", "right");
+
+    // 泉の方角（画面の外にあるとき）
+    this.drawSpringArrow();
 
     if (this.banner) {
       const a = Math.min(1, this.banner.t * 2);
       ctx.globalAlpha = a;
-      rr(W / 2 - 280, 150, 560, 96, 16);
+      rr(W / 2 - 300, 150, 600, 96, 16);
       ctx.fillStyle = "rgba(20,10,40,0.8)";
       ctx.fill();
-      txt(this.banner.text, W / 2, 182, 34, "#fff");
+      txt(this.banner.text, W / 2, 182, 32, "#fff");
       txt(this.banner.sub, W / 2, 222, 18, "#cbbcf0");
       ctx.globalAlpha = 1;
     }
+  }
+
+  /** 泉が画面の外にあるとき、画面のふちに 泉の方角を出す */
+  private drawSpringArrow() {
+    const s = this.field.spring;
+    const x = s.x - this.camX;
+    const y = s.y - this.camY;
+    if (x > -20 && x < W + 20 && y > -20 && y < H + 20) return;
+    // 上の表示（体力・ランタン・ミッション）に重ならないよう、上は 90 からの枠の中に出す
+    const top = 90;
+    const cx = W / 2;
+    const cy = (top + H - 40) / 2;
+    const a = Math.atan2(y - cy, x - cx);
+    const k = Math.min((W / 2 - 40) / Math.abs(Math.cos(a) || 1e-6), (H - 40 - cy) / Math.abs(Math.sin(a) || 1e-6));
+    const ax = cx + Math.cos(a) * k;
+    const ay = cy + Math.sin(a) * k;
+    glow(ax, ay, 30, "rgba(120,210,255,0.8)", 0.5 + Math.sin(this.t * 4) * 0.15);
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(a);
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(-8, -10);
+    ctx.lineTo(-8, 10);
+    ctx.closePath();
+    ctx.fillStyle = "#bfeaff";
+    ctx.fill();
+    ctx.restore();
+    txt("泉", ax - Math.cos(a) * 26, ay - Math.sin(a) * 26, 14, "#dff6ff");
   }
 
   private drawPause() {
@@ -854,10 +951,6 @@ export class Run {
     txt("ひとやすみ", W / 2, 150, 40, "#fff");
     this.pauseMenu.draw(W / 2 - 160, 210, 320, 60);
   }
-}
-
-function overlap(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) {
-  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 /** 魂を描く：ひとだま（青い火）・たま（白く光る）・おおだま（金色・顔つき） */

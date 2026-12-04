@@ -3,19 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-    <title>しにがみ見習いと流転の川（試作）</title>
+    <title>しにがみ見習いと流転の泉（試作）</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='18' r='9' fill='%237fd0ff'/%3E%3Cpath d='M9 18 Q16 0 23 18Z' fill='%237fd0ff'/%3E%3C/svg%3E" />
   </head>
   <body>
     <canvas id="game"></canvas>
-    <!-- スマホのタッチボタン（指で触ったときだけ出る） -->
+    <!-- スマホのタッチ操作（指で触ったときだけ出る）。左下のスティックで歩く -->
     <div id="touch">
-      <div class="tb" data-k="left" style="left: 16px; bottom: 22px">◀</div>
-      <div class="tb" data-k="right" style="left: 102px; bottom: 22px">▶</div>
-      <div class="tb" data-k="down" style="left: 59px; bottom: 104px">▼</div>
-      <div class="tb" data-k="attack" style="right: 104px; bottom: 22px">かま</div>
-      <div class="tb" data-k="jump" style="right: 16px; bottom: 80px">ジャンプ</div>
-      <div class="tb small" data-k="pause" style="right: 14px; top: 14px">Ⅱ</div>
+      <div id="stick"><div id="knob"></div></div>
+      <div class="tb" data-k="attack,ok" style="right: 26px; bottom: 34px">かま</div>
+      <div class="tb small" data-k="pause" style="left: 50%; bottom: 14px; margin-left: -22px">Ⅱ</div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

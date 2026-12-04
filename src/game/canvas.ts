@@ -63,7 +63,7 @@ export function circle(x: number, y: number, r: number, fill: string) {
   ctx.fill();
 }
 
-/** ぼんやり光る丸（魂・川の光など） */
+/** ぼんやり光る丸（魂・泉の光など） */
 export function glow(x: number, y: number, r: number, color: string, alpha: number) {
   const g = ctx.createRadialGradient(x, y, 0, x, y, r);
   g.addColorStop(0, color);

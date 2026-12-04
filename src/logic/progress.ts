@@ -9,7 +9,7 @@ export interface SaveData {
   levels: Record<UpgradeKind, number>;
   /** 儀式を見たランク。これより上がったら儀式の場面を出す */
   rankSeen: number;
-  /** ミッションごとの記録 */
+  /** 記録。かぎは「フィールド:ミッション」（例 nohara:normal） */
   best: Record<string, number>;
 }
 
@@ -55,13 +55,23 @@ export function addPoints(save: SaveData, pts: number): SaveData {
 
 const KEY = "shinigami-save-v1";
 
+/** フィールドを選べるようになる前の記録（かぎがミッションだけ）は、しずかな野原の記録にする */
+export function migrateBest(best: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(best)) {
+    const key = k.includes(":") ? k : `nohara:${k}`;
+    out[key] = Math.max(out[key] ?? v, v);
+  }
+  return out;
+}
+
 export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return newSave();
     const d = JSON.parse(raw) as Partial<SaveData>;
     const base = newSave();
-    return { ...base, ...d, levels: { ...base.levels, ...d.levels }, best: { ...d.best } };
+    return { ...base, ...d, levels: { ...base.levels, ...d.levels }, best: migrateBest(d.best ?? {}) };
   } catch {
     return newSave();
   }

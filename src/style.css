@@ -27,11 +27,34 @@ canvas {
 #touch.on {
   display: block;
 }
+#stick {
+  position: absolute;
+  left: 26px;
+  bottom: 26px;
+  width: 130px;
+  height: 130px;
+  border-radius: 50%;
+  background: rgba(200, 180, 255, 0.16);
+  border: 3px solid rgba(255, 255, 255, 0.4);
+  pointer-events: auto;
+  touch-action: none;
+}
+#knob {
+  position: absolute;
+  left: 37px;
+  top: 37px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(220, 205, 255, 0.5);
+  border: 3px solid rgba(255, 255, 255, 0.7);
+  pointer-events: none;
+}
 .tb {
   position: absolute;
   pointer-events: auto;
-  width: 72px;
-  height: 72px;
+  width: 84px;
+  height: 84px;
   border-radius: 50%;
   background: rgba(200, 180, 255, 0.25);
   border: 3px solid rgba(255, 255, 255, 0.55);

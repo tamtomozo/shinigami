@@ -1,18 +1,21 @@
-// 場面の切りかえ：タイトル → 地獄の渡し場（拠点）→ ミッション → 結果 →（ランクアップの儀式）→ 渡し場
+// 場面の切りかえ：タイトル → 地獄の町（拠点）→ 地獄の門の地図 → フィールドでミッション → 結果 →（ランクアップの儀式）→ 町
 import "./style.css";
-import { MISSIONS, TUNE, UPGRADE_INFO, type UpgradeKind } from "./config";
-import { addPoints, buy, checkBuy, loadSave, pointsToNextRank, rankFor, writeSave, type SaveData } from "./logic/progress";
+import { TUNE, UPGRADE_INFO, type UpgradeKind } from "./config";
+import { recordKey } from "./logic/fields";
+import { addPoints, buy, checkBuy, loadSave, rankFor, writeSave, type SaveData } from "./logic/progress";
 import { audioInit, sfx, toggleMute } from "./game/audio";
 import { beginFrame, ctx, glow, H, rr, txt, W } from "./game/canvas";
-import { input } from "./game/input";
+import { input, setTouchMode } from "./game/input";
 import { drawSoul, Run, type RunResult } from "./game/play";
-import { drawBackground } from "./game/stage";
+import { Town } from "./game/town";
 import { Menu } from "./game/ui";
+import { WorldMap } from "./game/worldmap";
 
 type Scene =
   | { kind: "title" }
-  | { kind: "hub"; menu: Menu }
+  | { kind: "town" }
   | { kind: "shop"; menu: Menu; msg: string; msgT: number }
+  | { kind: "map"; map: WorldMap }
   | { kind: "play"; run: Run }
   | { kind: "result"; res: RunResult; record: boolean }
   | { kind: "rank"; rank: number; t: number };
@@ -20,6 +23,7 @@ type Scene =
 let save: SaveData = loadSave();
 let scene: Scene = { kind: "title" };
 let t = 0;
+let town: Town | null = null;
 
 function persist(s: SaveData) {
   save = s;
@@ -30,43 +34,41 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyM") toggleMute();
 });
 
-// ---------------------------------------------------------------- 拠点（地獄の渡し場）
-function hubMenu(): Menu {
-  const items = MISSIONS.map((m) => {
-    const best = save.best[m.id];
-    const rec = best === undefined ? "" : m.goalSouls ? "　★クリアずみ" : `　さいこう ${best}ポイント`;
-    return { label: m.name, sub: m.desc + rec };
-  });
-  items.push({ label: "地獄のお店", sub: "おくりポイントで 鎌・ランタン・マントを強くする" });
-  return new Menu(items);
+// ---------------------------------------------------------------- 地獄の町（拠点）
+function getTown() {
+  town ??= new Town();
+  return town;
 }
 
-function goHub() {
-  scene = { kind: "hub", menu: hubMenu() };
+/** 町へもどる。フィールドや地図から帰ってきたときは、地獄の門の前に立つ */
+function goTown(atGate = false) {
+  if (atGate) getTown().placeAtGate();
+  scene = { kind: "town" };
 }
 
-function updateHub(s: Extract<Scene, { kind: "hub" }>) {
+function updateTown(dt: number) {
   if (input.pressed("debug")) {
     // ためしに遊ぶ用：T でおくりポイント +200
     persist(addPoints(save, 200));
     sfx.bonus();
     if (rankFor(save.total) > save.rankSeen) return startRankCeremony();
   }
-  const c = s.menu.update();
-  if (c < 0) return;
-  if (c < MISSIONS.length) scene = { kind: "play", run: new Run(MISSIONS[c], save, persist) };
-  else scene = { kind: "shop", menu: shopMenu(), msg: "", msgT: 0 };
+  const a = getTown().update(dt, save);
+  if (a?.kind === "map") scene = { kind: "map", map: new WorldMap(save) };
+  if (a?.kind === "shop") scene = { kind: "shop", menu: shopMenu(), msg: "", msgT: 0 };
 }
 
-function drawHub(s: Extract<Scene, { kind: "hub" }>) {
-  drawBackground(t * 20, t, 0);
-  txt("地獄の渡し場", W / 2, 50, 36, "#fff");
-  const r = rankFor(save.total);
-  const next = pointsToNextRank(save.total);
-  txt(`${TUNE.rankNames[r]}　おくりポイント ${save.points}`, W / 2, 96, 20, "#ffe9a8");
-  txt(next === null ? "これ以上のランクはない" : `次のランクまで あと ${next}ポイント（これまでの合計 ${save.total}）`, W / 2, 124, 15, "#cbbcf0");
-  s.menu.draw(W / 2 - 300, 160, 600, 76, 16);
-  txt("←→ 移動　↑ ジャンプ　X 鎌　P ひとやすみ　M 音", W / 2, H - 24, 14, "#9a8ac0");
+function drawTown() {
+  const tw = getTown();
+  tw.draw();
+  tw.drawHud(save);
+}
+
+// ---------------------------------------------------------------- 地図
+function updateMap(s: Extract<Scene, { kind: "map" }>, dt: number) {
+  const a = s.map.update(dt);
+  if (a?.kind === "town") goTown(true);
+  if (a?.kind === "play") scene = { kind: "play", run: new Run(a.mission, a.field, save, persist) };
 }
 
 // ---------------------------------------------------------------- お店
@@ -87,11 +89,11 @@ function shopMenu(): Menu {
 
 function updateShop(s: Extract<Scene, { kind: "shop" }>) {
   s.msgT = Math.max(0, s.msgT - 1 / 60);
-  if (input.pressed("back")) return goHub();
+  if (input.pressed("back")) return goTown();
   const sel = s.menu.sel;
   const c = s.menu.update();
   if (c < 0) return;
-  if (c === KINDS.length) return goHub();
+  if (c === KINDS.length) return goTown();
   const k = KINDS[c];
   persist(buy(save, k));
   s.menu = shopMenu();
@@ -101,7 +103,9 @@ function updateShop(s: Extract<Scene, { kind: "shop" }>) {
 }
 
 function drawShop(s: Extract<Scene, { kind: "shop" }>) {
-  drawBackground(t * 10, t, 0);
+  getTown().draw();
+  ctx.fillStyle = "rgba(14,6,12,0.82)";
+  ctx.fillRect(0, 0, W, H);
   txt("地獄のお店", W / 2, 48, 34, "#fff");
   txt(`おくりポイント ${save.points}　（${TUNE.rankNames[rankFor(save.total)]}）`, W / 2, 90, 20, "#ffe9a8");
   s.menu.draw(W / 2 - 340, 124, 680, 72, 14);
@@ -112,11 +116,12 @@ function drawShop(s: Extract<Scene, { kind: "shop" }>) {
 function finishRun(res: RunResult) {
   let record = false;
   const m = res.mission;
+  const key = recordKey(res.field.id, m.id);
   if (res.cleared) {
     const v = m.goalSouls ? 1 : res.points;
-    if (save.best[m.id] === undefined || v > save.best[m.id]) {
-      record = !m.goalSouls || save.best[m.id] === undefined;
-      persist({ ...save, best: { ...save.best, [m.id]: v } });
+    if (save.best[key] === undefined || v > save.best[key]) {
+      record = !m.goalSouls || save.best[key] === undefined;
+      persist({ ...save, best: { ...save.best, [key]: v } });
     }
   }
   scene = { kind: "result", res, record };
@@ -126,16 +131,16 @@ function updateResult() {
   if (input.pressed("ok") || input.pressed("attack") || input.tap()) {
     sfx.ok();
     if (rankFor(save.total) > save.rankSeen) startRankCeremony();
-    else goHub();
+    else goTown(true);
   }
 }
 
 function drawResult(s: Extract<Scene, { kind: "result" }>) {
-  drawBackground(0, t, s.res.reason === "dawn" ? 1 : 0);
+  drawNight(s.res.reason === "dawn" ? 1 : 0);
   const r = s.res;
   const head = r.reason === "clear" ? "ミッション クリア！" : r.reason === "dawn" ? "夜明けまで よくがんばった！" : "とちゅうで もどった";
   txt(head, W / 2, 110, 38, "#fff");
-  txt(r.mission.name, W / 2, 160, 20, "#cbbcf0");
+  txt(`${r.field.name}　${r.mission.name}`, W / 2, 160, 20, "#cbbcf0");
   txt(`流した魂　${r.sent}こ`, W / 2, 230, 28, "#bfe6ff");
   txt(`ためた おくりポイント　+${r.points}`, W / 2, 278, 28, "#ffe9a8");
   if (s.record) txt("★ 新記録！", W / 2, 330, 26, "#ffcf6a");
@@ -156,7 +161,7 @@ function updateRank(s: Extract<Scene, { kind: "rank" }>, dt: number) {
   if (s.t > 1.2 && (input.pressed("ok") || input.pressed("attack") || input.tap())) {
     sfx.ok();
     if (rankFor(save.total) > save.rankSeen) startRankCeremony();
-    else goHub();
+    else goTown(true);
   }
 }
 
@@ -191,14 +196,35 @@ function updateTitle() {
   if (input.pressed("ok") || input.pressed("attack") || input.tap()) {
     audioInit();
     sfx.ok();
-    goHub();
+    goTown();
   }
 }
 
+/** タイトル・結果の背景：夜空（dawn：0＝夜、1＝夜明け） */
+function drawNight(dawn: number) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, dawn ? "#6b4a8a" : "#140a2a");
+  g.addColorStop(1, dawn ? "#e89a6a" : "#2a1440");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 40; i++) {
+    const x = (i * 173) % W;
+    const y = 20 + ((i * 97) % 300) + Math.sin(t + i) * 4;
+    ctx.fillStyle = `rgba(200,190,255,${0.2 + 0.15 * Math.sin(t * 2 + i)})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+  // 流転の泉
+  glow(W / 2, H - 40, 260, "rgba(110,200,255,0.7)", 0.35 + Math.sin(t * 2) * 0.05);
+  ctx.beginPath();
+  ctx.ellipse(W / 2, H - 30, 220, 40, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "#1e5a8a";
+  ctx.fill();
+}
+
 function drawTitle() {
-  drawBackground(t * 30, t, 0);
-  txt("しにがみ見習いと 流転の川", W / 2, 170, 48, "#fff");
-  txt("〈試作〉 魂を落とさずに 川まで連れていこう", W / 2, 230, 20, "#cbbcf0");
+  drawNight(0);
+  txt("しにがみ見習いと 流転の泉", W / 2, 170, 48, "#fff");
+  txt("〈試作〉 魂を落とさずに 泉まで連れていこう", W / 2, 230, 20, "#cbbcf0");
   const tiers = ["odama", "odama", "tama", "hitodama", "hitodama"] as const;
   tiers.forEach((tier, i) => drawSoul(tier, W / 2 - 60 - i * 34, 320 + Math.sin(t * 3 + i) * 6, t + i, 0.9));
   txt("タップ / Z で はじめる", W / 2, 420, 22, Math.floor(t * 2) % 2 ? "#ffe9a8" : "#fff");
@@ -209,6 +235,8 @@ function drawTitle() {
   scene: scene.kind,
   save,
   run: scene.kind === "play" ? scene.run.debugState() : null,
+  town: town?.debugState() ?? null,
+  map: scene.kind === "map" ? scene.map.debugState() : null,
 });
 
 // ---------------------------------------------------------------- ループ
@@ -221,8 +249,10 @@ function update(dt: number) {
   switch (scene.kind) {
     case "title":
       return updateTitle();
-    case "hub":
-      return updateHub(scene);
+    case "town":
+      return updateTown(dt);
+    case "map":
+      return updateMap(scene, dt);
     case "shop":
       return updateShop(scene);
     case "play": {
@@ -238,13 +268,16 @@ function update(dt: number) {
 }
 
 function draw() {
+  setTouchMode(scene.kind === "play" ? "かま" : scene.kind === "town" ? "しらべる" : "けってい", scene.kind === "play");
   beginFrame();
   ctx.clearRect(0, 0, W, H);
   switch (scene.kind) {
     case "title":
       return drawTitle();
-    case "hub":
-      return drawHub(scene);
+    case "town":
+      return drawTown();
+    case "map":
+      return scene.map.draw();
     case "shop":
       return drawShop(scene);
     case "play":

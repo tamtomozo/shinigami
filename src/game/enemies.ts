@@ -1,14 +1,18 @@
 // 魔物（たましいどろぼう）。1種類＝1まとまりで定義する。
-// 種類を足すときは KINDS に1つ足すだけでよいようにする。
+// 種類を足すときは KINDS に1つ足すだけでよいようにする（出やすさはフィールドごとに logic/fields.ts で決める）。
+// 見下ろし画面なので、x・y は地面の上の場所、z は地面からの高さ（はねる・飛ぶ）。
 import { TUNE } from "../config";
 import { awarenessScale } from "../logic/souls";
 import { sfx } from "./audio";
 import { circle, ctx, glow, rr, txt } from "./canvas";
-import { groundAhead, moveBody, wallAhead, type Body, type Stage } from "./stage";
+import { moveBody, shadow, type Body, type SolidFn } from "./stage";
 
 export interface EnemyEnv {
-  stage: Stage;
-  /** 死神のからだの中心 */
+  /** 歩く魔物が通れないタイル */
+  solid: SolidFn;
+  /** 動ける範囲（足もとの真ん中） */
+  bounds: { minX: number; maxX: number; minY: number; maxY: number };
+  /** 死神の足もと */
   px: number;
   py: number;
   /** 死神が持っている魂の数（気づく範囲が変わる） */
@@ -17,14 +21,25 @@ export interface EnemyEnv {
   playerSafe: boolean;
   /** 死神がやられて、いないとき */
   playerGone: boolean;
+  /** 泉の中心と、安全地帯の半径（魔物は入れない） */
+  spring: { x: number; y: number };
+  safeR: number;
 }
 
 export type Mode = "wander" | "notice" | "chase";
 
+/** 足もとの箱（Body）は 半径 r の四角 */
 export interface Enemy extends Body {
   kind: EnemyKind;
   hp: number;
-  dir: number;
+  /** 向き（長さ1） */
+  fx: number;
+  fy: number;
+  /** 地面からの高さと、上向きの速さ */
+  z: number;
+  vz: number;
+  /** かべに当たった（向きを変える合図） */
+  blocked: boolean;
   mode: Mode;
   modeT: number;
   /** 見失っている時間 */
@@ -46,41 +61,87 @@ export interface Enemy extends Body {
   mark: string;
   markT: number;
   dead: boolean;
-  /** 前に気づいた範囲（描画用） */
   t: number;
 }
 
 export interface EnemyKind {
   id: string;
   name: string;
+  /** 足もとの半径（ぶつかる・鎌が当たる） */
+  r: number;
+  /** 見た目の大きさ */
   w: number;
   h: number;
   hp: number;
   /** 倒したときに出る魂の数（最小・最大） */
   drop: [number, number];
+  /** 木や池の上も飛べる */
   flying: boolean;
-  /** 出てくる割合 */
-  weight: number;
   wander(e: Enemy, env: EnemyEnv, dt: number): void;
   chase(e: Enemy, env: EnemyEnv, dt: number): void;
+  /** x, y は見た目の足もと（高さのぶん上げた場所） */
   draw(e: Enemy, x: number, y: number): void;
 }
 
-const cx = (e: Enemy) => e.x + e.w / 2;
-const cy = (e: Enemy) => e.y + e.h / 2;
+/** はねる魔物の重さ（高さの速さが減る量） */
+const HOP_G = 900;
+/** 低いところにいるときだけ、死神にぶつかる */
+export const LOW_Z = 18;
 
-/** 地面を歩く魔物の、ふつうのうろうろ */
-function walkAround(e: Enemy, env: EnemyEnv, speed: number) {
-  if (e.onGround && (!groundAhead(env.stage, e, e.dir) || wallAhead(env.stage, e, e.dir))) e.dir *= -1;
-  e.vx = e.dir * speed;
+export const gx = (e: Enemy) => e.x + e.w / 2;
+export const gy = (e: Enemy) => e.y + e.h / 2;
+
+function face(e: Enemy, dx: number, dy: number) {
+  const d = Math.hypot(dx, dy);
+  if (d > 0.001) {
+    e.fx = dx / d;
+    e.fy = dy / d;
+  }
+}
+
+/** 地面を歩く魔物の、ふつうのうろうろ（ときどき立ち止まる。かべに当たったら向きを変える） */
+function roam(e: Enemy, dt: number, speed: number) {
+  e.phaseT -= dt;
+  if (e.phaseT <= 0 || e.blocked) {
+    e.phaseT = 1 + Math.random() * 2;
+    if (Math.random() < 0.25 && !e.blocked) {
+      e.vx = 0;
+      e.vy = 0;
+      return;
+    }
+    const a = Math.random() * Math.PI * 2;
+    face(e, Math.cos(a), Math.sin(a));
+    e.vx = e.fx * speed;
+    e.vy = e.fy * speed;
+  }
+}
+
+/** 死神のほうへ歩く。かべに当たったら、少しのあいだ横へよける */
+function walkToward(e: Enemy, env: EnemyEnv, dt: number, speed: number) {
+  const dx = env.px - gx(e);
+  const dy = env.py - gy(e);
+  if (e.blocked && e.phase !== "side") {
+    e.phase = "side";
+    e.phaseT = 0.45;
+    const s = Math.random() < 0.5 ? 1 : -1;
+    face(e, -dy * s, dx * s);
+  }
+  if (e.phase === "side") {
+    e.phaseT -= dt;
+    if (e.phaseT <= 0) e.phase = "";
+  } else face(e, dx, dy);
+  e.vx = e.fx * speed;
+  e.vy = e.fy * speed;
 }
 
 function eyes(e: Enemy, x: number, y: number, color = "#ffe14a") {
-  const ex = x + e.w / 2 + e.dir * 5;
-  circle(ex - 6, y + e.h * 0.38, 4, color);
-  circle(ex + 6, y + e.h * 0.38, 4, color);
-  circle(ex - 6 + e.dir * 1.5, y + e.h * 0.38, 2, "#2a0010");
-  circle(ex + 6 + e.dir * 1.5, y + e.h * 0.38, 2, "#2a0010");
+  if (e.fy < -0.7) return; // うしろを向いているときは目が見えない
+  const ex = x + e.fx * 4;
+  const ey = y + Math.max(0, e.fy) * 2;
+  circle(ex - 6, ey, 4, color);
+  circle(ex + 6, ey, 4, color);
+  circle(ex - 6 + e.fx * 1.5, ey + e.fy * 1.2, 2, "#2a0010");
+  circle(ex + 6 + e.fx * 1.5, ey + e.fy * 1.2, 2, "#2a0010");
 }
 
 // ---------------------------------------------------------------- 種類
@@ -88,111 +149,144 @@ export const KINDS: EnemyKind[] = [
   {
     id: "urotsuki",
     name: "うろつき",
-    w: 30,
+    r: 12,
+    w: 32,
     h: 30,
     hp: 2,
     drop: [1, 2],
     flying: false,
-    weight: 3,
-    wander(e, env) {
-      walkAround(e, env, 50);
+    wander(e, _env, dt) {
+      roam(e, dt, 50);
     },
-    chase(e, env) {
-      // 死神のほうへまっすぐ歩いてくる。崖では止まる
-      e.dir = env.px < cx(e) ? -1 : 1;
-      e.vx = groundAhead(env.stage, e, e.dir) ? e.dir * 105 : 0;
+    chase(e, env, dt) {
+      // 死神のほうへ まっすぐ歩いてくる
+      walkToward(e, env, dt, 105);
     },
     draw(e, x, y) {
-      rr(x, y + 4, e.w, e.h - 4, 10);
+      const step = Math.hypot(e.vx, e.vy) > 1 ? Math.sin(e.t * 12) * 2 : 0;
+      rr(x - e.w / 2, y - e.h + Math.abs(step), e.w, e.h - Math.abs(step), 11);
       ctx.fillStyle = e.flash > 0 ? "#fff" : "#6a3f8a";
       ctx.fill();
-      eyes(e, x, y);
+      // つの
+      ctx.fillStyle = e.flash > 0 ? "#fff" : "#4a2a66";
+      ctx.beginPath();
+      ctx.moveTo(x - 10, y - e.h + 4);
+      ctx.lineTo(x - 6, y - e.h - 6);
+      ctx.lineTo(x - 2, y - e.h + 4);
+      ctx.moveTo(x + 2, y - e.h + 4);
+      ctx.lineTo(x + 6, y - e.h - 6);
+      ctx.lineTo(x + 10, y - e.h + 4);
+      ctx.fill();
+      eyes(e, x, y - e.h * 0.6);
     },
   },
   {
     id: "hanekko",
     name: "はねっこ",
+    r: 11,
     w: 28,
     h: 26,
     hp: 2,
     drop: [2, 3],
     flying: false,
-    weight: 2,
-    wander(e, env, dt) {
+    wander(e, _env, dt) {
+      // ぴょん、ぴょん と はねて動く
+      if (e.z > 0) return;
       e.vx = 0;
+      e.vy = 0;
       e.phaseT -= dt;
-      if (e.onGround && e.phaseT <= 0) {
-        if (wallAhead(env.stage, e, e.dir) || !groundAhead(env.stage, e, e.dir)) e.dir *= -1;
-        e.vy = -300;
-        e.vx = e.dir * 70;
-        e.phaseT = 1.2;
+      if (e.phaseT <= 0) {
+        const a = Math.random() * Math.PI * 2;
+        face(e, Math.cos(a), Math.sin(a));
+        e.vz = 220;
+        e.vx = e.fx * 80;
+        e.vy = e.fy * 80;
+        e.phaseT = 0.9 + Math.random() * 0.6;
       }
     },
     chase(e, env, dt) {
-      // しゃがむ（予備動作）→ 死神へ向かって大ジャンプ
+      // しゃがむ（予備動作）→ 死神がいた所へ 大ジャンプ
+      if (e.z > 0) return;
       e.phaseT -= dt;
-      if (!e.onGround) return;
       e.vx = 0;
+      e.vy = 0;
       if (e.phase !== "crouch" && e.phaseT <= 0) {
         e.phase = "crouch";
-        e.phaseT = 0.4;
-        e.dir = env.px < cx(e) ? -1 : 1;
+        e.phaseT = 0.45;
+        face(e, env.px - gx(e), env.py - gy(e));
       } else if (e.phase === "crouch" && e.phaseT <= 0) {
         e.phase = "";
-        e.phaseT = 1.1;
-        const dx = Math.max(-200, Math.min(200, env.px - cx(e)));
-        e.vy = -560;
-        e.vx = dx * 1.4;
+        e.phaseT = 1.0;
+        const dx = env.px - gx(e);
+        const dy = env.py - gy(e);
+        const d = Math.hypot(dx, dy) || 1;
+        const air = (2 * 340) / HOP_G;
+        const sp = Math.min(d, 220) / air;
+        e.vz = 340;
+        e.vx = (dx / d) * sp;
+        e.vy = (dy / d) * sp;
       }
     },
     draw(e, x, y) {
-      const squash = e.phase === "crouch" ? 6 : 0;
-      rr(x - squash / 2, y + squash, e.w + squash, e.h - squash, 12);
-      ctx.fillStyle = e.flash > 0 ? "#fff" : e.phase === "crouch" ? "#d0506a" : "#a03a5a";
+      const squash = e.phase === "crouch" && e.z <= 0 ? 7 : e.z > 0 ? -3 : 0;
+      const w = e.w + squash;
+      const h = e.h - squash;
+      rr(x - w / 2, y - h, w, h, 12);
+      ctx.fillStyle = e.flash > 0 ? "#fff" : e.phase === "crouch" ? "#e0607a" : "#a03a5a";
       ctx.fill();
-      eyes(e, x - squash / 2, y + squash);
+      // 耳
+      ctx.fillStyle = e.flash > 0 ? "#fff" : "#802a46";
+      rr(x - 10, y - h - 8, 6, 12, 3);
+      ctx.fill();
+      rr(x + 4, y - h - 8, 6, 12, 3);
+      ctx.fill();
+      eyes(e, x, y - h * 0.55);
     },
   },
   {
     id: "fuwari",
     name: "ふわり",
+    r: 12,
     w: 30,
-    h: 26,
+    h: 28,
     hp: 1,
     drop: [1, 3],
     flying: true,
-    weight: 2,
     wander(e, _env, dt) {
-      e.phaseT += dt;
-      e.vx = e.dir * 40;
-      e.vy = Math.sin(e.phaseT * 2) * 30;
-      if (Math.random() < dt * 0.3) e.dir *= -1;
+      e.phaseT -= dt;
+      if (e.phaseT <= 0) {
+        const a = Math.random() * Math.PI * 2;
+        face(e, Math.cos(a), Math.sin(a));
+        e.phaseT = 1.5 + Math.random() * 2;
+      }
+      e.vx = e.fx * 40;
+      e.vy = e.fy * 40;
     },
     chase(e, env, dt) {
-      // 死神の上のほうにつく → ふるえる（予備動作）→ まっすぐ急降下 → 上へもどる
+      // 死神から少し離れた所につく → ふるえる（予備動作）→ まっすぐ急降下 → 離れる
       e.phaseT -= dt;
+      const dx = env.px - gx(e);
+      const dy = env.py - gy(e);
+      const d = Math.hypot(dx, dy) || 1;
       if (e.phase === "" || e.phase === "hover") {
         e.phase = "hover";
-        const tx = env.px - cx(e);
-        const ty = env.py - 110 - cy(e);
-        e.vx = Math.sign(tx) * Math.min(Math.abs(tx) * 2, 120);
-        e.vy = Math.sign(ty) * Math.min(Math.abs(ty) * 2, 90);
-        e.dir = tx < 0 ? -1 : 1;
-        if (e.phaseT <= 0 && Math.abs(tx) < 160) {
+        const want = d - 130;
+        e.vx = (dx / d) * Math.max(-90, Math.min(120, want * 2));
+        e.vy = (dy / d) * Math.max(-90, Math.min(120, want * 2));
+        face(e, dx, dy);
+        if (e.phaseT <= 0 && d < 220) {
           e.phase = "windup";
           e.phaseT = 0.55;
         }
       } else if (e.phase === "windup") {
         e.vx = 0;
         e.vy = 0;
+        face(e, dx, dy);
         if (e.phaseT <= 0) {
-          const dx = env.px - cx(e);
-          const dy = env.py - cy(e);
-          const d = Math.hypot(dx, dy) || 1;
-          e.vx = (dx / d) * 380;
-          e.vy = (dy / d) * 380;
+          e.vx = e.fx * 380;
+          e.vy = e.fy * 380;
           e.phase = "swoop";
-          e.phaseT = 0.6;
+          e.phaseT = 0.55;
         }
       } else if (e.phase === "swoop") {
         if (e.phaseT <= 0) {
@@ -200,8 +294,8 @@ export const KINDS: EnemyKind[] = [
           e.phaseT = 0.8;
         }
       } else if (e.phase === "rise") {
-        e.vx *= 0.9;
-        e.vy = -120;
+        e.vx = -(dx / d) * 110;
+        e.vy = -(dy / d) * 110;
         if (e.phaseT <= 0) {
           e.phase = "hover";
           e.phaseT = 1.6;
@@ -210,45 +304,55 @@ export const KINDS: EnemyKind[] = [
     },
     draw(e, x, y) {
       const shake = e.phase === "windup" ? Math.sin(e.t * 60) * 2 : 0;
-      // まるい頭と、ぎざぎざのすそ
       const sx = x + shake;
+      const top = y - e.h;
+      // まるい頭と、ぎざぎざのすそ
       ctx.beginPath();
-      ctx.moveTo(sx, y + e.h);
-      ctx.lineTo(sx, y + 12);
-      ctx.arc(sx + e.w / 2, y + 12, e.w / 2, Math.PI, 0);
-      ctx.lineTo(sx + e.w, y + e.h);
-      for (let i = 3; i >= 1; i--) ctx.lineTo(sx + (e.w / 4) * i, y + e.h - (i % 2 ? 6 : 0));
+      ctx.moveTo(sx - e.w / 2, y);
+      ctx.lineTo(sx - e.w / 2, top + 13);
+      ctx.arc(sx, top + 13, e.w / 2, Math.PI, 0);
+      ctx.lineTo(sx + e.w / 2, y);
+      for (let i = 3; i >= 1; i--) ctx.lineTo(sx - e.w / 2 + (e.w / 4) * i, y - (i % 2 ? 6 : 0));
       ctx.closePath();
       ctx.fillStyle = e.flash > 0 ? "#fff" : e.phase === "windup" ? "#7fe0c0" : "#4a8a7a";
+      ctx.globalAlpha = 0.92;
       ctx.fill();
-      eyes(e, x + shake, y - 2, "#ff7070");
+      ctx.globalAlpha = 1;
+      eyes(e, sx, top + 12, "#ff7070");
     },
   },
 ];
 
 // ---------------------------------------------------------------- 共通
-export function pickKind(): EnemyKind {
-  const total = KINDS.reduce((s, k) => s + k.weight, 0);
+/** フィールドごとの出やすさ（id → 重み）で選ぶ */
+export function pickKind(weights: Record<string, number>): EnemyKind {
+  const list = KINDS.filter((k) => (weights[k.id] ?? 0) > 0);
+  const total = list.reduce((s, k) => s + weights[k.id], 0);
   let r = Math.random() * total;
-  for (const k of KINDS) {
-    r -= k.weight;
+  for (const k of list) {
+    r -= weights[k.id];
     if (r <= 0) return k;
   }
-  return KINDS[0];
+  return list[0] ?? KINDS[0];
 }
 
+/** x, y は足もとの真ん中 */
 export function makeEnemy(kind: EnemyKind, x: number, y: number, belly: number): Enemy {
+  const a = Math.random() * Math.PI * 2;
   return {
     kind,
-    x: x - kind.w / 2,
-    y: y - kind.h / 2,
-    w: kind.w,
-    h: kind.h,
+    x: x - kind.r,
+    y: y - kind.r,
+    w: kind.r * 2,
+    h: kind.r * 2,
     vx: 0,
     vy: 0,
-    onGround: false,
     hp: kind.hp,
-    dir: Math.random() < 0.5 ? -1 : 1,
+    fx: Math.cos(a),
+    fy: Math.sin(a),
+    z: kind.flying ? 28 : 0,
+    vz: 0,
+    blocked: false,
     mode: "wander",
     modeT: 0,
     lostT: 0,
@@ -283,18 +387,8 @@ export function feedEnemy(e: Enemy) {
   e.gulpT = 0.25;
 }
 
-/**
- * 見た目どおりの大きさの箱（鎌が当たる・死神がぶつかる）。
- * 歩く魔物は足元、飛ぶ魔物は真ん中を中心に大きくする。
- * 床やかべとの当たりは元の大きさのまま（大きくなってもめりこまない）。
- */
-export function enemyBox(e: Enemy) {
-  const w = e.w * e.scale;
-  const h = e.h * e.scale;
-  const x = e.x + e.w / 2 - w / 2;
-  const y = e.kind.flying ? e.y + e.h / 2 - h / 2 : e.y + e.h - h;
-  return { x, y, w, h };
-}
+/** 鎌が当たる・死神がぶつかる半径（大きくなると広がる。かべとの当たりは元の大きさのまま） */
+export const hitRadius = (e: Enemy) => e.kind.r * e.scale;
 
 export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
   e.t += dt;
@@ -311,7 +405,7 @@ export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
     e.hurtT -= dt;
   } else {
     // ---- 気づく・見失う ----
-    const d = Math.hypot(env.px - cx(e), env.py - cy(e));
+    const d = Math.hypot(env.px - gx(e), env.py - gy(e));
     const r = awareRadius(env.carried);
     const canSee = !env.playerSafe && !env.playerGone;
     if (e.mode === "wander") {
@@ -320,14 +414,16 @@ export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
         e.modeT = TUNE.awareDelaySec;
         e.mark = "！";
         e.markT = 0.9;
-        e.dir = env.px < cx(e) ? -1 : 1;
+        face(e, env.px - gx(e), env.py - gy(e));
         sfx.notice();
       }
     } else if (e.mode === "notice") {
       // 一拍おく：その場で止まって「！」を見せる
       e.modeT -= dt;
-      e.vx = 0;
-      if (e.kind.flying) e.vy = 0;
+      if (e.z <= 0 || e.kind.flying) {
+        e.vx = 0;
+        e.vy = 0;
+      }
       if (e.modeT <= 0) {
         e.mode = "chase";
         e.phase = "";
@@ -348,52 +444,80 @@ export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
   }
 
   // ---- 動かす ----
-  if (!e.kind.flying) e.vy = Math.min(e.vy + TUNE.gravity * dt, 900);
-  if (e.hurtT > 0) e.vx *= Math.pow(0.02, dt);
-  moveBody(env.stage, e, dt);
-  // 飛ぶ魔物は、大きくなっても地面にしずまないようにする
-  if (e.kind.flying) e.y = Math.max(40, Math.min(e.y, 15 * 32 - e.h / 2 - (e.h * e.scale) / 2 - 4));
-  // 安全地帯には入れない
-  const minX = env.stage.safeX;
-  if (e.x < minX) {
-    e.x = minX;
-    if (e.vx < 0) e.vx = 0;
-    if (e.mode === "wander") e.dir = 1;
+  if (e.hurtT > 0) {
+    e.vx *= Math.pow(0.02, dt);
+    e.vy *= Math.pow(0.02, dt);
+  }
+  if (e.kind.flying) {
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.blocked = false;
+    // 急降下のときだけ 低く飛ぶ
+    const wantZ = e.phase === "swoop" ? 6 : 28;
+    e.z += (wantZ - e.z) * Math.min(1, dt * (e.phase === "swoop" ? 10 : 3));
+  } else {
+    const hit = moveBody(e, dt, env.solid);
+    e.blocked = hit.hitX || hit.hitY;
+    if (e.z > 0 || e.vz > 0) {
+      e.vz -= HOP_G * dt;
+      e.z += e.vz * dt;
+      if (e.z <= 0) {
+        e.z = 0;
+        e.vz = 0;
+        e.vx = 0;
+        e.vy = 0;
+      }
+    }
+  }
+  // 動ける範囲から出ない
+  const b = env.bounds;
+  e.x = Math.max(b.minX - e.w / 2, Math.min(b.maxX - e.w / 2, e.x));
+  e.y = Math.max(b.minY - e.h / 2, Math.min(b.maxY - e.h / 2, e.y));
+  // 安全地帯には入れない（泉のまわりの輪の外へ押し出す）
+  const sx = gx(e) - env.spring.x;
+  const sy = gy(e) - env.spring.y;
+  const sd = Math.hypot(sx, sy) || 1;
+  const minD = env.safeR + e.kind.r;
+  if (sd < minD) {
+    e.x += (sx / sd) * (minD - sd);
+    e.y += (sy / sd) * (minD - sd);
+    if (e.mode === "wander") face(e, sx, sy);
   }
 }
 
 export function drawEnemy(e: Enemy, camX: number, camY: number) {
-  const x = e.x - camX;
-  const y = e.y - camY;
+  const x = gx(e) - camX;
+  const y = gy(e) - camY;
   if (e.appearT > 0) {
     // 裂け目が開いて出てくる
     const k = (1 - e.appearT / 0.6) * e.scale;
+    shadow(x, y, 14 * k, 6 * k);
     ctx.save();
-    ctx.translate(x + e.w / 2, y + e.h / 2);
+    ctx.translate(x, y - e.z);
     ctx.scale(k, k);
-    ctx.translate(-(x + e.w / 2), -(y + e.h / 2));
-    e.kind.draw(e, x, y);
+    ctx.translate(-x, -(y - e.z));
+    e.kind.draw(e, x, y - e.z);
     ctx.restore();
     return;
   }
+  // 影は地面に。高いほど小さくうすく
+  const zk = Math.max(0.4, 1 - e.z / 80);
+  shadow(x, y, e.kind.w * 0.45 * e.scale * zk, 6 * e.scale * zk, 0.35 * zk);
   // おなかの魂が多いほど大きく描く（食べた瞬間は「ぶるん」とふくらむ）
   const s = e.scale * (1 + Math.sin((e.gulpT / 0.25) * Math.PI) * 0.12);
-  const ax = x + e.w / 2;
-  const ay = e.kind.flying ? y + e.h / 2 : y + e.h;
+  const ay = y - e.z;
   ctx.save();
-  ctx.translate(ax, ay);
+  ctx.translate(x, ay);
   ctx.scale(s, s);
-  ctx.translate(-ax, -ay);
-  e.kind.draw(e, x, y);
+  ctx.translate(-x, -ay);
+  e.kind.draw(e, x, ay);
   // おなかの魂がすけて見える（数は出さない）
-  if (e.belly > 0) glow(x + e.w / 2, y + e.h * 0.62, e.w * 0.45, "rgba(140,200,255,0.9)", 0.75);
+  if (e.belly > 0) glow(x, ay - e.kind.h * 0.38, e.kind.w * 0.45, "rgba(140,200,255,0.9)", 0.75);
   ctx.restore();
-  const b = enemyBox(e);
-  if (e.markT > 0) txt(e.mark, b.x - camX + b.w / 2, b.y - camY - 14 - (0.9 - e.markT) * 10, 22, e.mark === "！" ? "#ff5050" : "#c0c0ff");
+  if (e.markT > 0) txt(e.mark, x, ay - e.kind.h * e.scale - 14 - (0.9 - e.markT) * 10, 22, e.mark === "！" ? "#ff5050" : "#c0c0ff");
 }
 
-/** 見た目の真ん中（魂が吸いこまれる先・倒したとき魂が出る場所） */
-export const enemyCenter = (e: Enemy) => {
-  const b = enemyBox(e);
-  return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-};
+/** 地面の上の真ん中（倒したとき魂が出る場所） */
+export const enemyGround = (e: Enemy) => ({ x: gx(e), y: gy(e) });
+/** 見た目の真ん中（魂が吸いこまれる先） */
+export const enemyBody = (e: Enemy) => ({ x: gx(e), y: gy(e) - e.z - (e.kind.h * e.scale) / 2 });
