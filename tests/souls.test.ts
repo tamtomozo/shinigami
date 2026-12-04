@@ -9,7 +9,7 @@ describe("列の合体（1・5・10）", () => {
     expect(composeTrail(16)[0]).toBe("odama");
     expect(composeTrail(16).at(-1)).toBe("hitodama");
   });
-  it("満杯のランタン（30・60・100）は おおだまだけになる", () => {
+  it("満杯（30・60・100）は おおだまだけになる", () => {
     expect(composeTrail(30)).toEqual(Array(3).fill("odama"));
     expect(composeTrail(100)).toEqual(Array(10).fill("odama"));
   });

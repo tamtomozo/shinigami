@@ -1,12 +1,15 @@
-// ランク・お店・保存。画面とは切り離して、テストで確かめられるようにする。
-import { TUNE, type UpgradeKind } from "../config";
+// ランク・体の取りもどし・保存。画面とは切り離して、テストで確かめられるようにする。
+import { BODY_PARTS, TUNE, type BodyPartId } from "../config";
 
 export interface SaveData {
   /** いま使えるおくりポイント */
   points: number;
   /** これまでにためたおくりポイントの合計（使っても減らない。ランクはこれで決まる） */
   total: number;
-  levels: Record<UpgradeKind, number>;
+  /** 取りもどした体の部分（取りもどした順） */
+  body: BodyPartId[];
+  /** はじめの お話を 見た */
+  introSeen: boolean;
   /** 儀式を見たランク。これより上がったら儀式の場面を出す */
   rankSeen: number;
   /** 記録。かぎは「フィールド:ミッション」（例 nohara:normal） */
@@ -14,7 +17,7 @@ export interface SaveData {
 }
 
 export function newSave(): SaveData {
-  return { points: 0, total: 0, levels: { scythe: 0, lantern: 0, cloak: 0 }, rankSeen: 0, best: {} };
+  return { points: 0, total: 0, body: [], introSeen: false, rankSeen: 0, best: {} };
 }
 
 export function rankFor(total: number): number {
@@ -31,22 +34,42 @@ export function pointsToNextRank(total: number): number | null {
   return next === undefined ? null : next - total;
 }
 
-export type BuyCheck = { ok: true; cost: number } | { ok: false; reason: "max" | "rank" | "points"; cost: number };
+export type ReclaimCheck =
+  | { ok: true; cost: number }
+  | { ok: false; reason: "have" | "rank" | "points"; cost: number };
 
-/** 次の段階が買えるか。段階 n（0から）は、ランク n になると買える */
-export function checkBuy(save: SaveData, kind: UpgradeKind): BuyCheck {
-  const next = save.levels[kind] + 1;
-  if (next >= TUNE.upgradeCost.length) return { ok: false, reason: "max", cost: 0 };
-  const cost = TUNE.upgradeCost[next];
-  if (rankFor(save.total) < next) return { ok: false, reason: "rank", cost };
+/** 次に取りもどすときの値段（何こ目かで決まる。どの部分でも同じ） */
+export function nextBodyCost(save: SaveData): number {
+  return TUNE.bodyCost[Math.min(save.body.length, TUNE.bodyCost.length - 1)];
+}
+
+/** いまのランクで 取りもどせる数 */
+export const bodyLimitFor = (total: number) => TUNE.bodyLimit[rankFor(total)];
+
+/** その部分を いま取りもどせるか */
+export function checkReclaim(save: SaveData, id: BodyPartId): ReclaimCheck {
+  const cost = nextBodyCost(save);
+  if (save.body.includes(id)) return { ok: false, reason: "have", cost: 0 };
+  if (save.body.length >= bodyLimitFor(save.total)) return { ok: false, reason: "rank", cost };
   if (save.points < cost) return { ok: false, reason: "points", cost };
   return { ok: true, cost };
 }
 
-export function buy(save: SaveData, kind: UpgradeKind): SaveData {
-  const c = checkBuy(save, kind);
+export function reclaim(save: SaveData, id: BodyPartId): SaveData {
+  const c = checkReclaim(save, id);
   if (!c.ok) return save;
-  return { ...save, points: save.points - c.cost, levels: { ...save.levels, [kind]: save.levels[kind] + 1 } };
+  return { ...save, points: save.points - c.cost, body: [...save.body, id] };
+}
+
+/** 鎌・ランタン・マントを買っていたころの保存を、取りもどした体に直す */
+export function migrateLevels(levels: Partial<Record<"scythe" | "lantern" | "cloak", number>>): BodyPartId[] {
+  const out: BodyPartId[] = [];
+  const steps: Record<string, [BodyPartId, BodyPartId]> = { scythe: ["armR", "armL"], lantern: ["heart", "back"], cloak: ["legR", "legL"] };
+  for (const [k, parts] of Object.entries(steps)) {
+    const lv = levels[k as keyof typeof levels] ?? 0;
+    for (let i = 0; i < Math.min(lv, 2); i++) out.push(parts[i]);
+  }
+  return out;
 }
 
 export function addPoints(save: SaveData, pts: number): SaveData {
@@ -69,9 +92,14 @@ export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return newSave();
-    const d = JSON.parse(raw) as Partial<SaveData>;
+    const d = JSON.parse(raw) as Partial<SaveData> & { levels?: Record<string, number> };
     const base = newSave();
-    return { ...base, ...d, levels: { ...base.levels, ...d.levels }, best: migrateBest(d.best ?? {}) };
+    const known = new Set(BODY_PARTS.map((p) => p.id));
+    const body = (d.body ?? migrateLevels(d.levels ?? {})).filter((id) => known.has(id));
+    // 前から遊んでいた人には、はじめの お話を出さない
+    const introSeen = d.introSeen ?? (d.total ?? 0) > 0;
+    const { levels: _old, ...rest } = d;
+    return { ...base, ...rest, body, introSeen, best: migrateBest(d.best ?? {}) };
   } catch {
     return newSave();
   }

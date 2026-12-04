@@ -1,7 +1,9 @@
 // 1回の遊び（フィールド1つで、ミッション1回ぶん）
 //   核の一文：「魔物から取り返した魂を、落とさずに流転の泉まで連れていく」
 import { TUNE, type MissionDef } from "../config";
-import { generateField, isBlocked, tileOf, type Field, type FieldDef } from "../logic/fields";
+import { carryCapOf, scatterRateOf, scytheOf, sightOf } from "../logic/body";
+import { awareByTime, clockAt, darkness, DUSK, glowOfSky, maxEnemiesByTime, TIME_NAMES, timeOfDay, type TimeOfDay } from "../logic/dayclock";
+import { generateField, isBlocked, randomSeed, tileOf, type Field, type FieldDef } from "../logic/fields";
 import { buildFlow, waypoint, type BlockedFn, type Flow } from "../logic/pathfind";
 import { addPoints, type SaveData } from "../logic/progress";
 import { stepSoul, type SoulWorld } from "../logic/soulPhysics";
@@ -12,6 +14,7 @@ import { circle, ctx, glow, H, rr, txt, W } from "./canvas";
 import {
   awareRadius,
   drawEnemy,
+  drawEnemyOverlay,
   enemyBody,
   enemyGround,
   feedEnemy,
@@ -141,6 +144,14 @@ export class Run {
   sent = 0;
   points = 0;
   private timeLeft: number;
+  /** 入ったときの時刻（0〜1。毎回ちがう） */
+  private readonly clockStart: number;
+  /** いまの時刻（0〜1） */
+  private phase = 0;
+  private tod: TimeOfDay = "day";
+  /** 夜の暗さを描く 画面と同じ大きさの絵 */
+  private readonly dark: HTMLCanvasElement;
+  private readonly darkCtx: CanvasRenderingContext2D;
   private endT = -1;
   private endReason: RunResult["reason"] = "clear";
   paused = false;
@@ -152,7 +163,7 @@ export class Run {
     private save: SaveData,
     private onSave: (s: SaveData) => void,
   ) {
-    this.field = generateField(fieldDef);
+    this.field = generateField(fieldDef, randomSeed());
     this.view = new FieldView(this.field);
     this.solid = fieldSolid(this.field);
     const f = this.field;
@@ -181,19 +192,31 @@ export class Run {
     this.resetHistory();
     this.snapCamera();
     this.timeLeft = mission.timeLimitSec ?? 0;
-    for (let i = 0; i < TUNE.maxEnemies - 2; i++) this.spawnEnemy(true);
+    // ふつうのミッションは 昼〜夕方のどこかから（いきなり真夜中には ならない）
+    this.clockStart = Math.random() * DUSK;
+    this.phase = clockAt(0, this.clockStart, mission.timeLimitSec);
+    this.tod = timeOfDay(this.phase);
+    this.dark = document.createElement("canvas");
+    this.dark.width = W;
+    this.dark.height = H;
+    this.darkCtx = this.dark.getContext("2d")!;
+    for (let i = 0; i < TUNE.startEnemies; i++) this.spawnEnemy(true);
     this.banner = { text: `${fieldDef.name}　${mission.name}`, sub: mission.desc, t: 2.6 };
   }
 
-  // ---- 強化の値 ----
+  // ---- 取りもどした体の効き目 ----
   private get cap() {
-    return TUNE.lanternCap[this.save.levels.lantern];
+    return carryCapOf(this.save.body);
   }
   private get scythe() {
-    return TUNE.scythe[this.save.levels.scythe];
+    return scytheOf(this.save.body);
   }
   private get scatterRate() {
-    return TUNE.scatterRate[this.save.levels.cloak];
+    return scatterRateOf(this.save.body);
+  }
+  /** いまの 魔物の気づく範囲（持っている数と、昼か夜か） */
+  private get aware() {
+    return awareRadius(this.carried) * awareByTime(this.phase);
   }
 
   /** 死神の足もと（地面の上） */
@@ -214,6 +237,9 @@ export class Run {
   debugState() {
     return {
       field: this.fieldDef.id,
+      seed: this.field.seed,
+      time: this.tod,
+      phase: Math.round(this.phase * 100) / 100,
       carried: this.carried,
       hp: this.p.hp,
       x: Math.round(this.pcx),
@@ -256,6 +282,7 @@ export class Run {
     // ためしに遊ぶ用：T で魂を10こ足す
     if (input.pressed("debug")) this.changeCarried(Math.min(this.cap, this.carried + 10));
 
+    this.updateClock();
     this.updatePlayer(dt);
     this.updateTrail(dt);
     this.updateEnemies(dt);
@@ -300,6 +327,24 @@ export class Run {
     setChoir(0);
     const cleared = reason === "clear" || reason === "dawn";
     return { mission: this.mission, field: this.fieldDef, cleared, sent: this.sent, points: this.points, reason };
+  }
+
+  // ---------------------------------------------------------------- 昼と夜
+  private updateClock() {
+    const elapsed = this.mission.timeLimitSec ? this.mission.timeLimitSec - this.timeLeft : this.t;
+    this.phase = clockAt(elapsed, this.clockStart, this.mission.timeLimitSec);
+    const tod = timeOfDay(this.phase);
+    if (tod === this.tod) return;
+    this.tod = tod;
+    if (this.banner || this.endT >= 0) return;
+    // 夜と昼が かわるときだけ 知らせる（夜明けまでに の明け方は、ミッションの終わりで知らせる）
+    if (tod === "night") {
+      this.banner = { text: "夜に なった", sub: "魂の光が 目立つ。魔物が ふえて、遠くから 気づかれるぞ", t: 2.4 };
+      sfx.rift();
+    } else if (tod === "day") {
+      this.banner = { text: "朝が きた", sub: "魔物が へって、見つかりにくくなった", t: 2.2 };
+      sfx.ok();
+    }
   }
 
   // ---------------------------------------------------------------- 死神
@@ -585,7 +630,7 @@ export class Run {
           this.burst(s.x, s.y - FLOAT, 3, "#9fe0ff", 60);
           continue;
         } else if (this.fullMsgT <= 0) {
-          this.popup("ランタンが いっぱい！", this.pcx, this.p.y - 60, "#ffcf6a", 16);
+          this.popup("もう 連れて歩けない！", this.pcx, this.p.y - 60, "#ffcf6a", 16);
           this.fullMsgT = 1.5;
         }
       }
@@ -634,6 +679,7 @@ export class Run {
       px: this.pcx,
       py: this.pcy,
       carried: this.carried,
+      awareMul: awareByTime(this.phase),
       playerSafe: this.springDist < TUNE.safeRadius,
       playerGone: !this.alive,
       spring: f.spring,
@@ -648,7 +694,7 @@ export class Run {
       }
     }
     this.enemies = this.enemies.filter((e) => !e.dead);
-    if (this.enemies.length < TUNE.maxEnemies) {
+    if (this.enemies.length < maxEnemiesByTime(this.phase)) {
       this.spawnT += dt;
       if (this.spawnT >= TUNE.respawnSec) {
         this.spawnT = 0;
@@ -773,7 +819,6 @@ export class Run {
 
   // ================================================================ 描く
   draw() {
-    const dawn = this.mission.timeLimitSec ? Math.max(0, 1 - this.timeLeft / this.mission.timeLimitSec) ** 2 : 0;
     ctx.fillStyle = "#0c0618";
     ctx.fillRect(0, 0, W, H);
     ctx.save();
@@ -798,7 +843,7 @@ export class Run {
 
     // 魂の光＝魔物に気づかれる範囲（光が強いほど遠くまで気づかれる）
     if (this.alive) {
-      const r = awareRadius(this.carried);
+      const r = this.aware;
       const k = Math.min(1, this.carried / 30);
       glow(this.pcx - cx, this.pcy - cy, r, `rgba(${Math.round(120 + 135 * k)},${Math.round(200 + 20 * k)},255,0.55)`, 0.18 + 0.3 * k);
       ctx.beginPath();
@@ -830,6 +875,10 @@ export class Run {
     list.sort((a, b) => a.y - b.y);
     for (const d of list) d.draw();
     if (this.fieldDef.look === "marsh") this.view.drawFog(cx, cy, this.t);
+    this.drawSky(cx, cy);
+    // 夜でも 魔物の目と「！」は見えるように、暗さの上に描く
+    const dk = darkness(this.phase) * TUNE.nightDark;
+    for (const e of this.enemies) drawEnemyOverlay(e, cx, cy, dk);
 
     // 散らばった魂・魔物から出た魂（木のかげに かくれないように、上に描く）
     for (const s of this.souls) {
@@ -866,13 +915,47 @@ export class Run {
       txt(`+${this.sending.counter}`, rp.x - cx, rp.y - cy - 110, 34, "#e6f6ff");
     }
     ctx.restore();
-    // 夜明けが近づくと、空があかるくなる
-    if (dawn > 0) {
-      ctx.fillStyle = `rgba(255,170,110,${(0.25 * dawn).toFixed(3)})`;
-      ctx.fillRect(0, 0, W, H);
-    }
     this.drawHud();
     if (this.paused) this.drawPause();
+  }
+
+  /**
+   * 夕焼け・朝焼けの色と、夜の暗さ。
+   * 暗さには 光のあなをあける：死神のまわり（魂が多いほど明るい・目がもどると広い）・泉・地面の魂
+   */
+  private drawSky(cx: number, cy: number) {
+    const sky = glowOfSky(this.phase);
+    if (sky > 0.01) {
+      ctx.fillStyle = this.tod === "dusk" ? `rgba(255,120,50,${(0.3 * sky).toFixed(3)})` : `rgba(255,170,140,${(0.24 * sky).toFixed(3)})`;
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+    }
+    const dk = darkness(this.phase) * TUNE.nightDark;
+    if (dk < 0.01) return;
+    const g = this.darkCtx;
+    g.globalCompositeOperation = "source-over";
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = `rgba(6,8,30,${dk.toFixed(3)})`;
+    g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = "destination-out";
+    const hole = (x: number, y: number, r: number, a: number) => {
+      if (x < -r || x > W + r || y < -r || y > H + r) return;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(0,0,0,${a})`);
+      gr.addColorStop(0.55, `rgba(0,0,0,${a * 0.6})`);
+      gr.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = gr;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    if (this.alive) {
+      const r = (85 + 75 * Math.min(1, this.carried / 30)) * sightOf(this.save.body);
+      hole(this.pcx - cx, this.pcy - cy - 16, r, 0.95);
+    }
+    const sp = this.field.spring;
+    hole(sp.x - cx, sp.y - cy, sp.r * 2.7, 1);
+    for (const s of this.souls) hole(s.x - cx, s.y - cy - (s.eating ? 0 : FLOAT), 44, 0.7);
+    if (this.sending) for (const it of this.sending.items) if (!it.done) hole(it.x - cx, it.y - cy, 50, 0.8);
+    g.globalCompositeOperation = "source-over";
+    ctx.drawImage(this.dark, 0, 0, W, H);
   }
 
   private drawPlayer(cx: number, cy: number) {
@@ -896,7 +979,7 @@ export class Run {
       moving: p.moving,
       swing: p.attackT > 0 ? 1 - p.attackT / ATTACK_SEC : -1,
       reach: this.scythe.range,
-    });
+    }, this.save.body);
   }
 
   private drawHud() {
@@ -906,7 +989,7 @@ export class Run {
       circle(30 + i * 30, 28, 11, on ? "#ff6a8a" : "rgba(255,255,255,0.15)");
       if (on) circle(26 + i * 30, 24, 3, "rgba(255,255,255,0.7)");
     }
-    // ランタン（持てる数）
+    // 連れて歩ける数
     const fill = this.carried / this.cap;
     const flick = fill >= 0.8 && Math.floor(this.t * 8) % 2 === 0;
     rr(18, 46, 150, 18, 8);
@@ -915,7 +998,7 @@ export class Run {
     rr(18, 46, Math.max(10, 150 * fill), 18, 8);
     ctx.fillStyle = flick ? "#ffe9a0" : fill >= 1 ? "#ffb84a" : "#7fd0ff";
     ctx.fill();
-    txt(`ランタン ${this.carried} / ${this.cap}`, 93, 55, 13, "#fff");
+    txt(`魂 ${this.carried} / ${this.cap}`, 93, 55, 13, "#fff");
 
     // ミッション
     const m = this.mission;
@@ -927,6 +1010,7 @@ export class Run {
     }
     txt(`おくりポイント +${this.points}`, W - 20, 26, 18, "#bfe6ff", "right");
     txt(this.fieldDef.name, W - 20, 52, 14, "#a8c8b0", "right");
+    this.drawClock(W - 20, 76);
 
     // 泉の方角（画面の外にあるとき）
     this.drawSpringArrow();
@@ -940,6 +1024,24 @@ export class Run {
       txt(this.banner.text, W / 2, 182, 32, "#fff");
       txt(this.banner.sub, W / 2, 222, 18, "#cbbcf0");
       ctx.globalAlpha = 1;
+    }
+  }
+
+  /** 昼・夕方・夜・明け方（右はしを x にそろえる） */
+  private drawClock(x: number, y: number) {
+    const name = TIME_NAMES[this.tod];
+    const night = this.tod === "night";
+    txt(name, x, y, 15, night ? "#c8d0ff" : this.tod === "day" ? "#fff3b0" : "#ffc8a0", "right");
+    const ix = x - 22 - name.length * 15;
+    if (night || this.tod === "dawn") {
+      // 月
+      glow(ix, y, 16, "rgba(200,210,255,0.8)", 0.5);
+      circle(ix, y, 8, "#eef0ff");
+      circle(ix - 2, y - 2, 2, "#c8cce0");
+      circle(ix + 3, y + 3, 1.5, "#c8cce0");
+    } else {
+      glow(ix, y, 16, "rgba(255,220,120,0.9)", 0.6);
+      circle(ix, y, 7, this.tod === "dusk" ? "#ff9a50" : "#ffd75a");
     }
   }
 

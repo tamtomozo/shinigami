@@ -1,9 +1,9 @@
-// 地獄の町（拠点）。死神が歩いて、お店・閻魔庁・地獄の門に入る。
+// 地獄の町（拠点）。死神が歩いて、からだ預かり所・閻魔庁・地獄の門に入る。
 //   文字の地図
 //   #  がけ　.  赤土　=  石だたみ　^  ようがん（通れない）　Y  かれ木　L  ちょうちん
 //   建物と鬼は BUILDINGS・NPCS で上に置く（置いた所は通れない）
-import { TUNE } from "../config";
-import { pointsToNextRank, rankFor, type SaveData } from "../logic/progress";
+import { BODY_PARTS, TUNE } from "../config";
+import { bodyLimitFor, pointsToNextRank, rankFor, type SaveData } from "../logic/progress";
 import { drawShinigami } from "./actor";
 import { sfx } from "./audio";
 import { circle, ctx, glow, H, rr, txt, W } from "./canvas";
@@ -59,7 +59,7 @@ interface Building {
 
 export const BUILDINGS: Building[] = [
   { id: "gate", name: "地獄の門", x: 17, y: 1, w: 6, h: 3, doorX: 20, roof: "#9a2020", wall: "#3a2a30" },
-  { id: "shop", name: "地獄のお店", x: 4, y: 7, w: 8, h: 4, doorX: 8, roof: "#7a2a20", wall: "#4a3030" },
+  { id: "shop", name: "からだ預かり所", x: 4, y: 7, w: 8, h: 4, doorX: 8, roof: "#7a2a20", wall: "#4a3030" },
   { id: "enma", name: "閻魔庁", x: 26, y: 4, w: 10, h: 7, doorX: 31, roof: "#2a1418", wall: "#8a2020" },
   { id: "tea", name: "鬼の茶屋", x: 3, y: 16, w: 7, h: 4, doorX: 7, roof: "#4a3a2a", wall: "#5a4434" },
 ];
@@ -82,6 +82,7 @@ export const NPCS: Npc[] = [
     lines: [
       "門の 先は 人の世の 野原や 森だ。地図から 行き先を えらんでくれ。",
       "泉の まわりには 魔物は 入ってこられない。あぶなくなったら 泉へ にげるんだ。",
+      "人の世の 地面は 行くたびに 形が かわる。泉の 場所も ちがうから、まず 泉を おぼえておけ。",
     ],
   },
   {
@@ -92,6 +93,7 @@ export const NPCS: Npc[] = [
     lines: [
       "魂を たくさん 連れているほど 光が 強くなって、魔物に 見つかりやすく なるよ。",
       "でも まとめて 流せば ボーナス！ 10こで ×1.2、30こで ×1.5 だよ。",
+      "夜は 魂の光が よく目立つ。魔物も ふえるから、昼のうちに かせぐのも 手だよ。",
     ],
   },
   {
@@ -102,6 +104,7 @@ export const NPCS: Npc[] = [
     lines: [
       "攻撃を うけると 魂が 散らばっちゃう。点滅している うちに 拾いなおそう。",
       "点滅が 終わると 魔物が 食べちゃう。でも その魔物を 倒せば とりかえせるよ。",
+      "あしを 取りもどすと ふんばれて、魂を おとしにくく なるんだって。",
     ],
   },
 ];
@@ -199,16 +202,20 @@ export class Town {
       this.talk = { name: b.name, lines: ["「じゅんびちゅう」の ふだが かかっている。"], i: 0 };
       return null;
     }
-    // 閻魔さま：いまの称号と、次の称号までを教えてくれる
+    // 閻魔さま：いまの称号と、次の称号までと、体の ようすを教えてくれる
     const save = this.save!;
     const r = rankFor(save.total);
     const next = pointsToNextRank(save.total);
+    const left = BODY_PARTS.length - save.body.length;
     this.talk = {
       name: "閻魔さま",
       lines: [
         `そなたは いま「${TUNE.rankNames[r]}」じゃ。`,
         next === null ? "もはや 教えることは ない。りっぱな 大死神じゃ。" : `次の 称号まで、おくりポイントを あと ${next}。はげむのじゃ。`,
-        "ためた ポイントは 町の お店で つかえるぞ。",
+        left === 0
+          ? "あずかっていた 体は、ぜんぶ 返したぞ。英雄の すがたに もどったな。"
+          : `あずかっている 体は あと ${left}か所。預かり所の 鬼に たのめば、ポイントと ひきかえに 返すぞ。`,
+        `称号が 上がるほど、たくさん 返してやれる。いまは ${bodyLimitFor(save.total)}か所までじゃ。`,
       ],
       i: 0,
     };
@@ -368,7 +375,7 @@ export class Town {
           moving: this.p.moving,
           swing: -1,
           reach: 0,
-        }),
+        }, this.save?.body ?? []),
     });
     list.sort((a, b) => a.y - b.y);
     for (const d of list) d.draw();
@@ -407,11 +414,11 @@ export class Town {
   /** 町の上に出す画面（会話・上の情報） */
   drawHud(save: SaveData) {
     const r = rankFor(save.total);
-    rr(12, 12, 330, 54, 12);
+    rr(12, 12, 370, 54, 12);
     ctx.fillStyle = "rgba(20,8,16,0.75)";
     ctx.fill();
     txt(TUNE.rankNames[r], 26, 30, 18, "#ffe9a8", "left");
-    txt(`おくりポイント ${save.points}`, 26, 52, 15, "#cbbcf0", "left");
+    txt(`おくりポイント ${save.points}　体 ${save.body.length} / ${BODY_PARTS.length}`, 26, 52, 15, "#cbbcf0", "left");
     txt("地獄の町", W - 20, 26, 20, "#ffd0b0", "right");
     // 会話の窓は上に出す（下はスマホのスティックとボタンがあるので）
     if (this.talk) {
@@ -537,7 +544,7 @@ function drawBuilding(b: Building, cx: number, cy: number, t: number) {
     // のれん
     ctx.fillStyle = "#2a3a8a";
     for (let i = 0; i < 3; i++) ctx.fillRect(dx - 18 + i * 12 + 1, bottom - 40, 10, 22);
-    txt("店", dx, bottom - 28, 14, "#fff", "center", "");
+    txt("預", dx, bottom - 28, 14, "#fff", "center", "");
   } else if (b.id === "enma") {
     // 金の柱と、大きな看板
     ctx.fillStyle = "#e0b040";

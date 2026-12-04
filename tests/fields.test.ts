@@ -1,16 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { TUNE } from "../src/config";
 import { FIELDS, flood, generateField, isBlocked, isFieldOpen, recordKey, TS } from "../src/logic/fields";
+
+/** 入るたびに変わるので、たくさんの種で確かめる */
+const SEEDS = Array.from({ length: 24 }, (_, i) => 1000 + i * 977);
 import { migrateBest, newSave } from "../src/logic/progress";
 
 describe("フィールドの地図", () => {
-  it("同じフィールドは いつも同じ形", () => {
-    for (const def of FIELDS) expect(generateField(def).tiles).toEqual(generateField(def).tiles);
+  it("同じ種なら同じ形。種がちがえば ちがう形（泉の場所も変わる）", () => {
+    for (const def of FIELDS) {
+      expect(generateField(def, 5).tiles).toEqual(generateField(def, 5).tiles);
+      const springs = new Set(SEEDS.map((s) => {
+        const f = generateField(def, s);
+        return `${f.spring.x},${f.spring.y}`;
+      }));
+      expect(springs.size).toBeGreaterThan(SEEDS.length / 2);
+    }
   });
 
-  for (const def of FIELDS) {
-    describe(def.name, () => {
-      const f = generateField(def);
+  for (const def of FIELDS)
+    for (const seed of SEEDS) {
+    describe(`${def.name}（種 ${seed}）`, () => {
+      const f = generateField(def, seed);
       const st = { tx: Math.floor(f.start.x / TS), ty: Math.floor(f.start.y / TS) };
       const reach = flood(f.tiles, st.tx, st.ty);
 
@@ -42,7 +53,7 @@ describe("フィールドの地図", () => {
         expect(Object.values(def.enemies).some((w) => w > 0)).toBe(true);
       });
     });
-  }
+    }
 });
 
 describe("地図から行けるフィールド", () => {

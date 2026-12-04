@@ -39,46 +39,42 @@ interface Palette {
   leaf: [string, string, string];
   trunk: string;
   rock: [string, string];
-  /** 地面にかける夜の色 */
-  night: string;
 }
 
+// 昼の色。夕方・夜の暗さは 遊んでいるあいだに 上から重ねる（play.ts の drawSky）
 const PALETTES: Record<FieldLook, Palette> = {
   meadow: {
-    grass: ["#2d5236", "#30583a"],
-    tuft: "#3f7048",
-    flowers: ["#f0c8f0", "#fff3a8", "#a8d8ff"],
-    path: ["#5a4a38", "#4f4132"],
-    stone: ["#5e6170", "#53566a"],
-    pond: ["#1c4060", "#2a5a80"],
-    leaf: ["#1f4a2c", "#2b603a", "#3a7a4a"],
-    trunk: "#4a3426",
-    rock: ["#6a6a7a", "#8a8a9c"],
-    night: "rgba(14,16,48,0.28)",
+    grass: ["#4c8a4e", "#519052"],
+    tuft: "#68a862",
+    flowers: ["#f6c8f0", "#fff3a0", "#a8d8ff"],
+    path: ["#8c7252", "#83694a"],
+    stone: ["#8c909c", "#808494"],
+    pond: ["#2a6a98", "#3a82b2"],
+    leaf: ["#2c6a38", "#3a8046", "#509858"],
+    trunk: "#5c4230",
+    rock: ["#8a8a98", "#a8a8b6"],
   },
   forest: {
-    grass: ["#1f3e2a", "#22432e"],
-    tuft: "#2f5a3a",
+    grass: ["#36683e", "#3a6d42"],
+    tuft: "#4c8650",
     flowers: ["#d8b0ff", "#ffe08a"],
-    path: ["#4a3c2e", "#41352a"],
-    stone: ["#565a68", "#4c5060"],
-    pond: ["#183850", "#244e70"],
-    leaf: ["#143520", "#1d482b", "#2a5e38"],
-    trunk: "#3e2a1e",
-    rock: ["#5e6070", "#7c7e90"],
-    night: "rgba(10,12,40,0.36)",
+    path: ["#6e5a42", "#65533d"],
+    stone: ["#7a7e8c", "#70748a"],
+    pond: ["#245a80", "#307096"],
+    leaf: ["#1e4e2a", "#2a6436", "#3a7c48"],
+    trunk: "#4e3626",
+    rock: ["#7e8090", "#9c9eae"],
   },
   marsh: {
-    grass: ["#2e4a44", "#32504a"],
-    tuft: "#46685c",
+    grass: ["#4a7468", "#4f796c"],
+    tuft: "#66907e",
     flowers: ["#c8e8ff", "#f8d0e8"],
-    path: ["#4e4a3e", "#454236"],
-    stone: ["#5c6470", "#525a68"],
-    pond: ["#16384a", "#24586e"],
-    leaf: ["#1e3e36", "#2a5248", "#3a6a5c"],
-    trunk: "#3a3028",
-    rock: ["#646c78", "#848c98"],
-    night: "rgba(12,18,46,0.3)",
+    path: ["#78725a", "#6e6a52"],
+    stone: ["#7c8490", "#727a88"],
+    pond: ["#235a72", "#30748e"],
+    leaf: ["#2e5c50", "#3c7062", "#4e8676"],
+    trunk: "#4a3e32",
+    rock: ["#848c98", "#a2aab4"],
   },
 };
 
@@ -172,9 +168,6 @@ export class FieldView {
           if (tileOf(f, tx + 1, ty) !== "w") g.fillRect(x + TS - 3, y, 3, TS);
         }
       }
-    // 夜の色をかける
-    g.fillStyle = p.night;
-    g.fillRect(0, 0, f.w * TS, f.h * TS);
   }
 
   drawGround(camX: number, camY: number, t: number) {

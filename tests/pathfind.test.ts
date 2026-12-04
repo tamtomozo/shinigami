@@ -90,9 +90,10 @@ describe("道さがし", () => {
 });
 
 describe("本物のフィールドで、魔物が死神のところまで歩いて行ける", () => {
-  for (const def of FIELDS) {
-    it(def.name, () => {
-      const f = generateField(def);
+  for (const def of FIELDS)
+    for (const seed of [1, 2, 3, 4, 5]) {
+    it(`${def.name}（種 ${seed}）`, () => {
+      const f = generateField(def, seed);
       const blocked: BlockedFn = (tx, ty) => isBlocked(tileOf(f, tx, ty));
       // どの裂け目から出た魔物も、いちばん遠い裂け目にいる死神のところまで行ける
       for (const from of f.rifts) {
@@ -100,5 +101,5 @@ describe("本物のフィールドで、魔物が死神のところまで歩い�
         expect(chase(f.w, f.h, blocked, from, goal, 60), `${def.id} (${from.x},${from.y})→(${goal.x},${goal.y})`).toBeGreaterThan(0);
       }
     });
-  }
+    }
 });

@@ -1,6 +1,7 @@
 // フィールド（野外のステージ）。1つ＝1まとまりで定義し、地獄の門の地図から選ぶ。
-//   形は決まった種（seed）から作るので、同じフィールドはいつも同じ形になる。
-//   画面とは切り離して、テストで確かめられるようにする。
+//   入るたびに 種（seed）を変えて作るので、毎回ちがう形になる（泉の場所も変わる）。
+//   フィールドごとの「らしさ」（林の多さ・池の多さ・出る魔物）は FieldDef で決まる。
+//   同じ種からは いつも同じ形になるので、テストで確かめられる。
 //
 //   文字の地図
 //   .  草　,  花　p  土の道　s  石だたみ（泉のふち）　~  流転の泉
@@ -20,9 +21,8 @@ export interface FieldDef {
   /** 大きさ（タイル） */
   w: number;
   h: number;
-  seed: number;
-  /** 流転の泉の中心と半径（タイル） */
-  spring: { tx: number; ty: number; r: number };
+  /** 流転の泉の半径（タイル）。場所は入るたびに変わる */
+  springR: number;
   /** 木のかたまりの数と、かたまりの半径（タイル） */
   groves: number;
   groveSize: [number, number];
@@ -47,8 +47,7 @@ export const FIELDS: FieldDef[] = [
     desc: "ひらけた 草原。はじめての 回収に",
     w: 52,
     h: 36,
-    seed: 11,
-    spring: { tx: 10, ty: 18, r: 2.5 },
+    springR: 2.5,
     groves: 12,
     groveSize: [1, 3],
     rocks: 16,
@@ -65,8 +64,7 @@ export const FIELDS: FieldDef[] = [
     desc: "木が しげって 見通しが わるい。はねっこが 多い",
     w: 54,
     h: 40,
-    seed: 23,
-    spring: { tx: 27, ty: 32, r: 2.5 },
+    springR: 2.5,
     groves: 34,
     groveSize: [2, 4],
     rocks: 10,
@@ -84,8 +82,7 @@ export const FIELDS: FieldDef[] = [
     desc: "池が 多い。ふわりは 池の上も 飛んでくる",
     w: 56,
     h: 40,
-    seed: 37,
-    spring: { tx: 28, ty: 20, r: 2.5 },
+    springR: 2.5,
     groves: 9,
     groveSize: [1, 3],
     rocks: 8,
@@ -112,6 +109,8 @@ export function isFieldOpen(save: SaveData, def: FieldDef): boolean {
 // ---------------------------------------------------------------- 地図を作る
 export interface Field {
   def: FieldDef;
+  /** この形を作った種 */
+  seed: number;
   w: number;
   h: number;
   /** tiles[ty][tx] */
@@ -149,9 +148,31 @@ export function seeded(seed: number) {
 /** 外まわりの木の厚さ（タイル） */
 const BORDER = 2;
 
-export function generateField(def: FieldDef): Field {
+/** 入るたびに使う、新しい種 */
+export const randomSeed = () => Math.floor(Math.random() * 0x7fffffff);
+
+/** 遊べる形か（裂け目がじゅうぶんあり、歩ける所が広い） */
+export function isPlayable(f: Field): boolean {
+  let open = 0;
+  for (const row of f.tiles) for (const c of row) if (!isBlocked(c)) open++;
+  return f.rifts.length >= MIN_RIFTS && open / (f.w * f.h) > 0.42;
+}
+
+const MIN_RIFTS = 6;
+
+/**
+ * 種から フィールドを作る。まれに 遊びにくい形（林で ふさがれて せまい など）になったら、
+ * 種をずらして 作りなおす。
+ */
+export function generateField(def: FieldDef, seed: number): Field {
+  let f = buildField(def, seed);
+  for (let i = 1; i < 30 && !isPlayable(f); i++) f = buildField(def, seed + i * 7919);
+  return f;
+}
+
+function buildField(def: FieldDef, seed: number): Field {
   const { w, h } = def;
-  const rnd = seeded(def.seed);
+  const rnd = seeded(seed);
   const ri = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1));
   const g: string[][] = Array.from({ length: h }, () => Array<string>(w).fill("."));
   const inner = (x: number, y: number) => x >= BORDER && y >= BORDER && x < w - BORDER && y < h - BORDER;
@@ -172,6 +193,13 @@ export function generateField(def: FieldDef): Field {
       const edge = Math.min(x, y, w - 1 - x, h - 1 - y);
       if (edge < BORDER || (edge === BORDER && rnd() < 0.35)) g[y][x] = "T";
     }
+  // 流転の泉の場所（外まわりから はなす）
+  const S = {
+    tx: ri(BORDER + 7, w - BORDER - 8),
+    ty: ri(BORDER + 5, h - BORDER - 6),
+    r: def.springR,
+  };
+
   // 林・池・岩・花
   for (let i = 0; i < def.groves; i++) blob(ri(3, w - 4), ri(3, h - 4), ri(def.groveSize[0], def.groveSize[1]), "T", 0.55);
   for (let i = 0; i < def.ponds; i++) blob(ri(4, w - 5), ri(4, h - 5), ri(1, 3), "w", 0.6);
@@ -188,7 +216,6 @@ export function generateField(def: FieldDef): Field {
   }
 
   // 泉から外へ、ふらふらとのびる土の道（林を切りひらいて、つながりやすくする）
-  const S = def.spring;
   for (let i = 0; i < def.paths; i++) {
     let a = (i / def.paths) * Math.PI * 2 + rnd() * 0.8;
     let x = S.tx;
@@ -251,6 +278,7 @@ export function generateField(def: FieldDef): Field {
 
   return {
     def,
+    seed,
     w,
     h,
     tiles: g,

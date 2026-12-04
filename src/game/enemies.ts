@@ -4,7 +4,7 @@
 import { TUNE } from "../config";
 import { awarenessScale } from "../logic/souls";
 import { sfx } from "./audio";
-import { circle, ctx, glow, rr, txt } from "./canvas";
+import { circle, ctx, glow, H, rr, txt, W } from "./canvas";
 import { moveBody, shadow, type Body, type SolidFn } from "./stage";
 
 export interface EnemyEnv {
@@ -17,6 +17,8 @@ export interface EnemyEnv {
   py: number;
   /** 死神が持っている魂の数（気づく範囲が変わる） */
   carried: number;
+  /** 気づく範囲の倍率（昼は小さく、夜は大きい） */
+  awareMul: number;
   /** 死神が安全地帯にいるか */
   playerSafe: boolean;
   /** 死神がやられて、いないとき */
@@ -438,7 +440,7 @@ export function updateEnemy(e: Enemy, env: EnemyEnv, dt: number) {
   } else {
     // ---- 気づく・見失う ----
     const d = Math.hypot(env.px - gx(e), env.py - gy(e));
-    const r = awareRadius(env.carried);
+    const r = awareRadius(env.carried) * env.awareMul;
     const canSee = !env.playerSafe && !env.playerGone;
     if (e.mode === "wander") {
       if (canSee && d < r) {
@@ -552,6 +554,21 @@ export function drawEnemy(e: Enemy, camX: number, camY: number) {
   // おなかの魂がすけて見える（数は出さない）
   if (e.belly > 0) glow(x, ay - e.kind.h * 0.38, e.kind.w * 0.45, "rgba(140,200,255,0.9)", 0.75);
   ctx.restore();
+}
+
+/**
+ * 夜の暗さの上に描くもの：光る目と、頭の上の「！」「？」。
+ * dark は いまの画面の暗さ（0〜1）。暗いほど 目が光って見える
+ */
+export function drawEnemyOverlay(e: Enemy, camX: number, camY: number, dark: number) {
+  const x = gx(e) - camX;
+  const ay = gy(e) - camY - e.z;
+  if (x < -60 || x > W + 60 || ay < -80 || ay > H + 80) return;
+  if (dark > 0.1 && e.appearT <= 0) {
+    const eyeY = ay - e.kind.h * e.scale * 0.6;
+    const col = e.kind.id === "fuwari" ? "rgba(255,110,110,0.95)" : "rgba(255,225,80,0.95)";
+    glow(x + e.fx * 4 * e.scale, eyeY, 18 * e.scale, col, Math.min(0.9, dark * 1.4));
+  }
   if (e.markT > 0) txt(e.mark, x, ay - e.kind.h * e.scale - 14 - (0.9 - e.markT) * 10, 22, e.mark === "！" ? "#ff5050" : "#c0c0ff");
 }
 
